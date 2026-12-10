@@ -1,3 +1,5 @@
 <Project>
   <Import Project="Build\BundledExtensions.targets" Condition="Exists('Build\BundledExtensions.targets')" />
+  <!-- Optional, git-ignored developer override, for example to build against local library source. -->
+  <Import Project="Directory.Build.local.targets" Condition="Exists('$(MSBuildThisFileDirectory)Directory.Build.local.targets')" />
 </Project>
