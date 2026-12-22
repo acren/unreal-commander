@@ -300,11 +300,11 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                         .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
                         .Run(StagingStepAsync);
 
-                    global::LocalAutomation.Runtime.ExecutionTaskBuilder removeExistingEnginePluginInstall = pluginArtifactScope.Task("Remove Existing Engine Plugin Install")
-                        .Describe("Delete stale engine-installed plugin files before UBT scans plugin descriptors for distributable packaging")
+                    global::LocalAutomation.Runtime.ExecutionTaskBuilder removeEngineCopiesOfProjectPlugins = pluginArtifactScope.Task("Remove Engine Copies Of Project Plugins")
+                        .Describe("Permanently delete engine Marketplace copies of all host project plugins before UBT scans plugin descriptors")
                         .WithExecutionLocks(UnrealExecutionLocks.GlobalBuild)
                         .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
-                        .Run(RemoveExistingEnginePluginInstallAsync);
+                        .Run(RemoveEngineCopiesOfProjectPluginsAsync);
 
                     strictIncludeValidation = pluginArtifactScope.AddChildOperation(
                             "Validate Strict Includes",
@@ -326,7 +326,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                                 return parameters;
                             })
                         .When(pluginBuildOptions.StrictIncludes, "Strict Includes is off.")
-                        .After(stagePlugin.Id, removeExistingEnginePluginInstall.Id)
+                        .After(stagePlugin.Id, removeEngineCopiesOfProjectPlugins.Id)
                         .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.DistributablePluginPackageWorkspace.MutationLocks
                             .Append(UnrealExecutionLocks.GetAutomationToolLock(context.GetData<DeploymentWorkspaceState>().Engine))
                             .Append(UnrealExecutionLocks.GlobalBuild));
@@ -348,7 +348,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                                 parameters.GetOptions<PluginBuildOptions>().StrictIncludes = false;
                                 return parameters;
                             })
-                        .After(stagePlugin.Id, removeExistingEnginePluginInstall.Id)
+                        .After(stagePlugin.Id, removeEngineCopiesOfProjectPlugins.Id)
                         .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.DistributablePluginPackageWorkspace.MutationLocks
                             .Append(UnrealExecutionLocks.GetAutomationToolLock(context.GetData<DeploymentWorkspaceState>().Engine))
                             .Append(UnrealExecutionLocks.GlobalBuild));
@@ -1260,13 +1260,20 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         }
 
         /// <summary>
-        /// Removes an existing engine-installed plugin with the deploy target's name before the package build scans plugins.
+        /// Removes engine Marketplace copies of all host project plugins before the package build scans plugins.
         /// </summary>
-        private Task RemoveExistingEnginePluginInstallAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
+        private Task RemoveEngineCopiesOfProjectPluginsAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
         {
-            using IDisposable nodeScope = context.Logger.BeginSection("Removing existing engine plugin install");
+            using IDisposable nodeScope = context.Logger.BeginSection("Removing engine copies of project plugins");
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
-            PluginDeployment.RemoveExistingEnginePluginInstall(state.Engine, state.SourcePlugin.Name, context.Logger, context.CancellationToken);
+            /* UBT rejects an engine plugin that depends on a project plugin, so an engine copy of any project plugin can break
+               builds that never reference it. The source host project lists every plugin, while the workspace project omits
+               excluded plugins. */
+            foreach (string pluginName in state.HostProject.Model.Plugins.Select(plugin => plugin.Name))
+            {
+                PluginDeployment.RemoveExistingEnginePluginInstall(state.Engine, pluginName, context.Logger, context.CancellationToken);
+            }
+
             return Task.CompletedTask;
         }
 
