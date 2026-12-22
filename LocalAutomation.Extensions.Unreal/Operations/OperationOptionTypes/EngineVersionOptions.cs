@@ -15,13 +15,14 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationOptionTypes
         public override int SortIndex => 10;
 
         /// <summary>
-        /// Gets the explicitly selected engine versions. Most operations use zero or one explicit selection and then
-        /// fall back to the target's engine when the list is empty.
+        /// Gets the explicitly selected engines. Most operations use zero or one explicit selection and then fall back
+        /// to the target's engine when the list is empty. The selection holds engines because several installations can
+        /// report the same version.
         /// </summary>
         [ObservableProperty]
-        [property: DisplayName("Enabled Versions")]
-        [property: Description("Selects which installed engine versions an operation should target; leaving the list empty falls back to the target's resolved engine.")]
-        [property: ChoiceCollectionSource(typeof(InstalledEngineVersionChoiceSource))]
-        private IReadOnlyList<EngineVersion> enabledVersions = Array.Empty<EngineVersion>();
+        [property: DisplayName("Enabled Engines")]
+        [property: Description("Selects which installed engines an operation should target; leaving the list empty falls back to the target's resolved engine.")]
+        [property: ChoiceCollectionSource(typeof(InstalledEngineChoiceSource))]
+        private IReadOnlyList<Engine> enabledEngines = Array.Empty<Engine>();
     }
 }

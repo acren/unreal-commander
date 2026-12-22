@@ -27,15 +27,16 @@ public abstract class UnrealOperation : global::LocalAutomation.Runtime.Operatio
     }
 
     /// <summary>
-    /// Returns the effective Unreal engine install for the current parameter state.
+    /// Returns the effective Unreal engine install for the current parameter state, or null when it is not available.
     /// </summary>
     public Engine? GetTargetEngineInstall(ValidatedOperationParameters operationParameters)
     {
-        EngineVersionOptions versionOptions = operationParameters.GetOptions<EngineVersionOptions>();
-        if (versionOptions.EnabledVersions.Count > 0)
+        EngineVersionOptions engineOptions = operationParameters.GetOptions<EngineVersionOptions>();
+        if (engineOptions.EnabledEngines.Count > 0)
         {
-            EngineVersion version = versionOptions.EnabledVersions[0];
-            return EngineFinder.GetEngineInstall(version);
+            // A saved selection can refer to an engine that was uninstalled later.
+            Engine engine = engineOptions.EnabledEngines[0];
+            return engine.IsValid ? engine : null;
         }
 
         if (operationParameters.Target is not IEngineInstanceProvider engineInstanceProvider)
@@ -57,16 +58,27 @@ public abstract class UnrealOperation : global::LocalAutomation.Runtime.Operatio
     }
 
     /// <summary>
-    /// Returns whether the current engine-version selection fits the expected single-engine shape used by operations
+    /// Returns the validation message for the first selected engine whose installation no longer exists.
+    /// </summary>
+    protected string? GetMissingEngineValidationMessage(ValidatedOperationParameters operationParameters)
+    {
+        // Plan authoring reads engine versions from disk, so missing installations must be rejected before it runs.
+        Engine? missingEngine = operationParameters.GetOptions<EngineVersionOptions>().EnabledEngines
+            .FirstOrDefault(engine => !engine.IsValid);
+        return missingEngine == null ? null : $"Engine {missingEngine} not found";
+    }
+
+    /// <summary>
+    /// Returns whether the current engine selection fits the expected single-engine shape used by operations
     /// that can also fall back to the target-derived engine.
     /// </summary>
     protected bool HasValidSingleEngineSelection(ValidatedOperationParameters operationParameters)
     {
-        return operationParameters.GetOptions<EngineVersionOptions>().EnabledVersions.Count <= 1;
+        return operationParameters.GetOptions<EngineVersionOptions>().EnabledEngines.Count <= 1;
     }
 
     /// <summary>
-    /// Returns the validation message for single-engine operations when too many explicit engine versions are selected.
+    /// Returns the validation message for single-engine operations when too many explicit engines are selected.
     /// </summary>
     protected string? GetSingleEngineSelectionValidationMessage(ValidatedOperationParameters operationParameters)
     {
@@ -75,7 +87,7 @@ public abstract class UnrealOperation : global::LocalAutomation.Runtime.Operatio
             return null;
         }
 
-        return "Select at most one engine version, or clear the selection to use the target engine";
+        return "Select at most one engine, or clear the selection to use the target engine";
     }
 
 }

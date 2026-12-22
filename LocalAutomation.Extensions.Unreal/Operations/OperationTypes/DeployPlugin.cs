@@ -319,7 +319,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                                 global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
                                 parameters.Target = packagePlugin;
                                 parameters.OutputPathOverride = state.Layout.StrictIncludeValidationOutputPath;
-                                parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+                                parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
 
                                 // Strict include validation is intentionally isolated from the distributable package output.
                                 parameters.GetOptions<PluginBuildOptions>().StrictIncludes = true;
@@ -342,7 +342,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                                 global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
                                 parameters.Target = packagePlugin;
                                 parameters.OutputPathOverride = state.Layout.BuiltPluginPath;
-                                parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+                                parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
 
                                 // Distributable package artifacts use normal BuildPlugin outputs so validation flags do not inflate archives.
                                 parameters.GetOptions<PluginBuildOptions>().StrictIncludes = false;
@@ -399,7 +399,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                                         global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
                                         parameters.Target = project;
                                         parameters.OutputPathOverride = state.Layout.PrebuildProjectPluginBaseOutputPath;
-                                        parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+                                        parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
                                         parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
                                         EnableDeployUbtOptions(parameters);
                                         return parameters;
@@ -480,7 +480,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                                 global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
                                 parameters.Target = clangPlugin;
                                 parameters.OutputPathOverride = state.Layout.ClangCheckOutputPath;
-                                parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+                                parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
                                 parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
                                 UbtCompilerOptions compilerOptions = parameters.GetOptions<UbtCompilerOptions>();
                                 compilerOptions.Compiler = UbtCompiler.Clang;
@@ -535,7 +535,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                                 global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
                                 parameters.Target = project;
                                 parameters.OutputPathOverride = state.Layout.ProjectPluginOperationOutputPath;
-                                parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+                                parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
                                 parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
                                 parameters.GetOptions<AdditionalArgumentsOptions>().Arguments = "-nocompileeditor";
                                 EnableDeployUbtOptions(parameters);
@@ -599,7 +599,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                                 global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
                                 parameters.Target = project;
                                 parameters.OutputPathOverride = state.Layout.EnginePluginOperationOutputPath;
-                                parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+                                parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
                                 parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
                                 parameters.GetOptions<AdditionalArgumentsOptions>().Arguments = "-nocompileeditor";
                                 EnableDeployUbtOptions(parameters);
@@ -654,7 +654,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                                 global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
                                 parameters.Target = project;
                                 parameters.OutputPathOverride = state.Layout.BlueprintOperationOutputPath;
-                                parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+                                parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
                                 parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
                                 parameters.GetOptions<AdditionalArgumentsOptions>().Arguments = "-nocompileeditor";
                                 EnableDeployUbtOptions(parameters);
@@ -709,7 +709,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                                 global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
                                 parameters.Target = project;
                                 parameters.OutputPathOverride = state.Layout.DemoOperationOutputPath;
-                                parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+                                parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
                                 parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Shipping;
                                 parameters.GetOptions<AdditionalArgumentsOptions>().Arguments = "-nocompileeditor";
                                 EnableDeployUbtOptions(parameters);
@@ -943,7 +943,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             global::LocalAutomation.Runtime.OperationParameters launchEditorParams = CreateParameters();
             launchEditorParams.Target = projectPluginBase;
             launchEditorParams.OutputPathOverride = state.Layout.ProjectPluginBaseEditorLaunchOutputPath;
-            launchEditorParams.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+            launchEditorParams.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
             launchEditorParams.SetOptions(automationOptions);
             // Editor validation is an automation child process, so Unreal should treat it as a secondary process.
             ApplyValidationLaunchFlags(launchEditorParams, editorProcess: true);
@@ -966,7 +966,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             global::LocalAutomation.Runtime.OperationParameters launchStandaloneParams = CreateParameters();
             launchStandaloneParams.Target = projectPluginBase;
             launchStandaloneParams.OutputPathOverride = state.Layout.ProjectPluginBaseStandaloneLaunchOutputPath;
-            launchStandaloneParams.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+            launchStandaloneParams.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
             launchStandaloneParams.SetOptions(automationOptions);
             // Standalone validation uses the editor executable with -game, so it receives secondary-process semantics too.
             ApplyValidationLaunchFlags(launchStandaloneParams, editorProcess: true);
@@ -1027,7 +1027,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             global::LocalAutomation.Runtime.OperationParameters queryTargetsParams = CreateParameters();
             queryTargetsParams.Target = exampleProject;
             queryTargetsParams.OutputPathOverride = state.Layout.ProjectPluginBaseQueryTargetsOutputPath;
-            queryTargetsParams.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+            queryTargetsParams.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
             queryTargetsParams.GetOptions<AdditionalArgumentsOptions>().Arguments = UbtArguments.CreateProjectTargetQueryArguments(exampleProject.Model).ToString();
             await RunChildOperationAsync(new BuildBatOperation<Project>(), queryTargetsParams, context, required: true, failureMessage: "Failed to query project-plugin base targets", hideChildOperationRootInGraph: true);
         }
@@ -1112,7 +1112,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         {
             global::LocalAutomation.Runtime.OperationParameters parameters = CreateParameters();
             parameters.Target = project;
-            parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { engine.Version };
+            parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { engine };
             ApplyValidationLaunchFlags(parameters, editorProcess: true);
             return parameters;
         }
@@ -1128,7 +1128,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             Engine engine = GetRequiredTargetEngineInstall(operationParameters);
             global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
             parameters.Target = plugin;
-            parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { engine.Version };
+            parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { engine };
 
             // Child package previews must match the runtime package role instead of inheriting the deploy-wide toggle.
             parameters.GetOptions<PluginBuildOptions>().StrictIncludes = strictIncludes;
@@ -1147,7 +1147,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             Engine engine = GetRequiredTargetEngineInstall(operationParameters);
             global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
             parameters.Target = plugin.HostProject;
-            parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { engine.Version };
+            parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { engine };
             parameters.GetOptions<BuildConfigurationOptions>().Configuration = configuration;
             if (!string.IsNullOrWhiteSpace(additionalArguments))
             {
@@ -1169,7 +1169,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             Engine engine = GetRequiredTargetEngineInstall(operationParameters);
             global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
             parameters.Target = plugin;
-            parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { engine.Version };
+            parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { engine };
             parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
             UbtCompilerOptions compilerOptions = parameters.GetOptions<UbtCompilerOptions>();
             compilerOptions.Compiler = compiler;
@@ -1205,7 +1205,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             global::LocalAutomation.Runtime.OperationParameters parameters = CreateParameters();
             parameters.Target = project;
             parameters.OutputPathOverride = outputPath;
-            parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+            parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
             parameters.GetOptions<AdditionalArgumentsOptions>().Arguments = "-nocompileeditor";
             parameters.GetOptions<BuildConfigurationOptions>().Configuration = configuration;
 
@@ -1230,7 +1230,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             global::LocalAutomation.Runtime.OperationParameters parameters = CreateParameters();
             parameters.Target = package;
             parameters.OutputPathOverride = outputPath;
-            parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { engine.Version };
+            parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { engine };
             parameters.SetOptions(automationOptions);
             ApplyValidationLaunchFlags(parameters, editorProcess: false);
             return RunChildOperationAsync<LaunchPackage>(parameters, context, required: true, failureMessage: failureMessage, hideChildOperationRootInGraph: true);
@@ -1301,7 +1301,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             global::LocalAutomation.Runtime.OperationParameters launchEditorParams = CreateParameters();
             launchEditorParams.Target = emptyProject;
             launchEditorParams.OutputPathOverride = state.Layout.EmptyEnginePluginProjectEditorLaunchOutputPath;
-            launchEditorParams.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+            launchEditorParams.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
             launchEditorParams.SetOptions(automationOptions);
             // Empty-project editor validation is a throwaway automation child process.
             ApplyValidationLaunchFlags(launchEditorParams, editorProcess: true);
@@ -1527,27 +1527,22 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
     {
         protected override string? CheckRequirementsSatisfied(global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters)
         {
-            EngineVersionOptions engineVersionOptions = operationParameters.GetOptions<EngineVersionOptions>();
-            if (engineVersionOptions.EnabledVersions.Count == 0)
+            string? missingEngineError = GetMissingEngineValidationMessage(operationParameters);
+            if (missingEngineError != null)
             {
-                return null;
+                return missingEngineError;
             }
 
-            foreach (EngineVersion engineVersion in engineVersionOptions.EnabledVersions)
+            // Every selected engine must support the requested platforms, because each one gets its own deploy branch.
+            foreach (Engine engine in operationParameters.GetOptions<EngineVersionOptions>().EnabledEngines)
             {
-                Engine? engine = EngineFinder.GetEngineInstall(engineVersion);
-                if (engine == null)
-                {
-                    return $"Engine {engineVersion.MajorMinorString} not found";
-                }
-
                 PluginBuildOptions platforms = operationParameters.GetOptions<PluginBuildOptions>();
                 string? platformRequirementsError = PluginBuildPlatformValidation.CheckRequirementsSatisfied(engine,
                     PluginBuildPlatformValidation.GetRequestedTargetPlatforms(platforms.BuildWin64, platforms.BuildLinux,
                         operationParameters.GetOptions<AdditionalArgumentsOptions>().Arguments));
                 if (platformRequirementsError != null)
                 {
-                    return $"Engine {engineVersion.MajorMinorString}: {platformRequirementsError}";
+                    return $"Engine {engine.Version.MajorMinorString}: {platformRequirementsError}";
                 }
             }
 
@@ -1560,10 +1555,11 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         protected override void DescribeExecutionPlan(global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters, global::LocalAutomation.Runtime.ExecutionTaskBuilder root)
         {
             Plugin plugin = GetRequiredTarget(operationParameters);
-            IReadOnlyList<EngineVersion> enabledVersions = operationParameters.GetOptions<EngineVersionOptions>().EnabledVersions;
-            List<EngineVersion> targetVersions = enabledVersions.Count > 0
-                ? enabledVersions.ToList()
-                : new List<EngineVersion> { plugin.EngineInstance.Version };
+            // An empty selection deploys for the plugin's own engine.
+            IReadOnlyList<Engine> enabledEngines = operationParameters.GetOptions<EngineVersionOptions>().EnabledEngines;
+            IReadOnlyList<Engine> targetEngines = enabledEngines.Count > 0
+                ? enabledEngines
+                : new[] { plugin.EngineInstance };
 
             /* Shared source preparation is an authored deploy step rather than an implicit callback on the root so it
                stays visible in the graph and remains the explicit predecessor of the per-engine branches. */
@@ -1573,15 +1569,15 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
 
             root.Children(global::LocalAutomation.Runtime.ExecutionChildMode.Parallel, engines =>
             {
-                foreach (EngineVersion engineVersion in targetVersions)
+                foreach (Engine engine in targetEngines)
                 {
                     engines.AddChildOperation<DeployPluginForEngine>(
-                        $"UE {engineVersion.MajorMinorString}",
+                        $"UE {engine.Version.MajorMinorString}",
                         () =>
                         {
-                            // Each authored child targets exactly one engine so nested Unreal operations inherit a single version.
+                            // Each authored child targets exactly one engine so nested Unreal operations inherit a single engine.
                             global::LocalAutomation.Runtime.OperationParameters childParameters = operationParameters.CreateChild();
-                            childParameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { engineVersion };
+                            childParameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { engine };
                             return childParameters;
                         },
                         "Per-engine deployment scope");

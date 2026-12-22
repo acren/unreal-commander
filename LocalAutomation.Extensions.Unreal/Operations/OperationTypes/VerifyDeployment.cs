@@ -64,8 +64,8 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         }
 
         /// <summary>
-        /// Validates that deployment verification has a concrete example-project archive root before any authored tasks are
-        /// allowed to run.
+        /// Validates that the selected engines are available and that deployment verification has a concrete
+        /// example-project archive root before any authored tasks are allowed to run.
         /// </summary>
         protected override string? CheckRequirementsSatisfied(global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters)
         {
@@ -80,7 +80,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 return $"Example Projects Path does not exist: {exampleProjectsPath}";
             }
 
-            return null;
+            return GetMissingEngineValidationMessage(operationParameters);
         }
 
         /// <summary>
@@ -89,59 +89,59 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         protected override void DescribeExecutionPlan(global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters, global::LocalAutomation.Runtime.ExecutionTaskBuilder root)
         {
             Plugin plugin = GetRequiredTarget(operationParameters);
-            IReadOnlyList<EngineVersion> enabledVersions = operationParameters.GetOptions<EngineVersionOptions>().EnabledVersions;
-            List<EngineVersion> targetVersions = enabledVersions.Count > 0
-                ? enabledVersions.ToList()
-                : new List<EngineVersion> { plugin.EngineInstance.Version };
+            // An empty selection verifies the plugin's own engine.
+            IReadOnlyList<Engine> enabledEngines = operationParameters.GetOptions<EngineVersionOptions>().EnabledEngines;
+            IReadOnlyList<Engine> targetEngines = enabledEngines.Count > 0
+                ? enabledEngines
+                : new[] { plugin.EngineInstance };
             AutomationOptions automationOptions = operationParameters.GetOptions<AutomationOptions>();
-            ConcurrentDictionary<EngineVersion, VerificationState> verificationStates = new();
+            ConcurrentDictionary<Engine, VerificationState> verificationStates = new();
 
             // Each engine branch prepares its own persistent workspace and uses per-engine UAT locks, so branches can
             // start independently while direct UBT builds still serialize on the shared Unreal build lock when needed.
             root.Children(global::LocalAutomation.Runtime.ExecutionChildMode.Parallel, engines =>
             {
-                foreach (EngineVersion engineVersion in targetVersions)
+                foreach (Engine engine in targetEngines)
                 {
-                    EngineVersion currentEngineVersion = engineVersion;
                     engines
-                        .Task($"UE {currentEngineVersion.MajorMinorString}", "Per-engine verification scope")
+                        .Task($"UE {engine.Version.MajorMinorString}", "Per-engine verification scope")
                         .Children(steps => steps
                             .Task("Prepare")
                                 .Describe("Resolve the installed plugin and extract the matching example project archive")
-                                .Run(context => PrepareVerificationState(context, currentEngineVersion, verificationStates))
+                                .Run(context => PrepareVerificationState(context, engine, verificationStates))
                             .Then("Build Editor Target")
                                 .Describe("Build the prepared verification project editor target before launch and package-only UAT")
-                                .WithExecutionLocks(_ => GetVerificationState(verificationStates, currentEngineVersion).PreparedWorkspace.MutationLocks
+                                .WithExecutionLocks(_ => GetVerificationState(verificationStates, engine).PreparedWorkspace.MutationLocks
                                     .Append(UnrealExecutionLocks.GlobalBuild))
-                                .Run(context => BuildEditorTargetAsync(context, GetVerificationState(verificationStates, currentEngineVersion)))
+                                .Run(context => BuildEditorTargetAsync(context, GetVerificationState(verificationStates, engine)))
                             .Then("Test Editor")
                                 .Describe("Run the editor verification pass")
-                                .WithExecutionLocks(_ => GetVerificationState(verificationStates, currentEngineVersion).PreparedWorkspace.MutationLocks)
+                                .WithExecutionLocks(_ => GetVerificationState(verificationStates, engine).PreparedWorkspace.MutationLocks)
                                 .When(automationOptions.RunTests, "Run Tests is off.")
-                                .Run(context => TestEditorAsync(context, GetVerificationState(verificationStates, currentEngineVersion)))
+                                .Run(context => TestEditorAsync(context, GetVerificationState(verificationStates, engine)))
                             .Then("Test Standalone")
                                 .Describe("Run the standalone verification pass")
-                                .WithExecutionLocks(_ => GetVerificationState(verificationStates, currentEngineVersion).PreparedWorkspace.MutationLocks)
+                                .WithExecutionLocks(_ => GetVerificationState(verificationStates, engine).PreparedWorkspace.MutationLocks)
                                 .When(automationOptions.RunTests, "Run Tests is off.")
-                                .Run(context => TestStandaloneAsync(context, GetVerificationState(verificationStates, currentEngineVersion)))
+                                .Run(context => TestStandaloneAsync(context, GetVerificationState(verificationStates, engine)))
                             .Then("Build Package Target")
                                 .Describe("Build the prepared verification project target before the package-only UAT pass")
-                                .WithExecutionLocks(_ => GetVerificationState(verificationStates, currentEngineVersion).PreparedWorkspace.MutationLocks
+                                .WithExecutionLocks(_ => GetVerificationState(verificationStates, engine).PreparedWorkspace.MutationLocks
                                     .Append(UnrealExecutionLocks.GlobalBuild))
-                                .Run(context => BuildPackageTargetAsync(context, GetVerificationState(verificationStates, currentEngineVersion)))
+                                .Run(context => BuildPackageTargetAsync(context, GetVerificationState(verificationStates, engine)))
                             .Then("Package Project")
                                 .Describe("Cook, stage, pak, and package the prepared verification project without holding the Unreal build lock")
                                 .WithExecutionLocks(_ =>
                                 {
-                                    VerificationState state = GetVerificationState(verificationStates, currentEngineVersion);
+                                    VerificationState state = GetVerificationState(verificationStates, engine);
                                     return state.PreparedWorkspace.MutationLocks
                                         .Append(UnrealExecutionLocks.GetAutomationToolLock(state.Engine));
                                 })
-                                .Run(context => PackageProjectAsync(context, GetVerificationState(verificationStates, currentEngineVersion)))
+                                .Run(context => PackageProjectAsync(context, GetVerificationState(verificationStates, engine)))
                             .Then("Test Package")
                                 .Describe("Run the packaged project verification pass")
                                 .When(automationOptions.RunTests, "Run Tests is off.")
-                                .Run(context => TestPackageAsync(context, GetVerificationState(verificationStates, currentEngineVersion))));
+                                .Run(context => TestPackageAsync(context, GetVerificationState(verificationStates, engine))));
                 }
             });
         }
@@ -165,14 +165,12 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         /// Extracts the selected example archive into a session source copy and refreshes the persistent verification
         /// workspace project that every later project operation uses.
         /// </summary>
-        private async Task PrepareVerificationState(global::LocalAutomation.Runtime.ExecutionTaskContext context, EngineVersion engineVersion, ConcurrentDictionary<EngineVersion, VerificationState> verificationStates)
+        private async Task PrepareVerificationState(global::LocalAutomation.Runtime.ExecutionTaskContext context, Engine engine, ConcurrentDictionary<Engine, VerificationState> verificationStates)
         {
             global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters = context.ValidatedOperationParameters;
             Plugin plugin = GetRequiredTarget(operationParameters);
-            Engine engine = EngineFinder.GetEngineInstall(engineVersion)
-                ?? throw new Exception($"Engine {engineVersion.MajorMinorString} not found");
-            EngineVersion resolvedEngineVersion = engine.Version ?? throw new Exception("Engine version is not available");
-            context.Logger.LogInformation($"Verifying plugin {plugin.Name} for {resolvedEngineVersion.MajorMinorString}");
+            EngineVersion engineVersion = engine.Version;
+            context.Logger.LogInformation($"Verifying plugin {plugin.Name} for {engineVersion.MajorMinorString}");
 
             SB.UnrealUtilities.Plugin installedPlugin = DeploymentVerification.ValidateInstalledPlugin(plugin.Model, engine);
             string pluginVersionName = plugin.Model.PluginDescriptor.VersionName;
@@ -187,7 +185,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
 
             // Parallel engine branches must never share disposable session paths because archive extraction and package
             // cleanup delete and recreate branch-owned files while sibling branches are running.
-            string temp = GetEngineBranchTempPath(context, resolvedEngineVersion);
+            string temp = GetEngineBranchTempPath(context, engineVersion);
             string exampleProjectSourcePath = Path.Combine(temp, "ExampleProjectSource");
 
             // Archive inspection supplies a standalone model; only the prepared operation target needs a watcher.
@@ -209,21 +207,21 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
 
             // State is keyed per branch because Verify Deployment authors every engine branch under one operation root.
             // Root-scoped operation data would let the last prepared branch overwrite sibling branches while they run.
-            verificationStates[engineVersion] = new VerificationState(plugin, engine, preparedWorkspace, exampleProject, temp, packageOutput);
+            verificationStates[engine] = new VerificationState(plugin, engine, preparedWorkspace, exampleProject, temp, packageOutput);
             await Task.CompletedTask;
         }
 
         /// <summary>
         /// Returns the prepared state for one authored engine branch or fails when a dependent task starts out of order.
         /// </summary>
-        private static VerificationState GetVerificationState(ConcurrentDictionary<EngineVersion, VerificationState> verificationStates, EngineVersion engineVersion)
+        private static VerificationState GetVerificationState(ConcurrentDictionary<Engine, VerificationState> verificationStates, Engine engine)
         {
-            if (verificationStates.TryGetValue(engineVersion, out VerificationState? state))
+            if (verificationStates.TryGetValue(engine, out VerificationState? state))
             {
                 return state;
             }
 
-            throw new InvalidOperationException($"Verification state for UE {engineVersion.MajorMinorString} is not available. The Prepare task must complete before dependent verification tasks run.");
+            throw new InvalidOperationException($"Verification state for UE {engine.Version.MajorMinorString} is not available. The Prepare task must complete before dependent verification tasks run.");
         }
 
         /// <summary>
@@ -318,7 +316,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             global::LocalAutomation.Runtime.OperationParameters packageParameters = CreateParameters();
             packageParameters.Target = package;
             packageParameters.OutputPathOverride = Path.Combine(state.TempPath, "PackageLaunch");
-            packageParameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+            packageParameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
             packageParameters.SetOptions(automationOptions);
             await RunChildOperationAsync<LaunchPackage>(packageParameters, context, required: true, failureMessage: "Launch and test package failed", hideChildOperationRootInGraph: true);
 
@@ -333,7 +331,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             global::LocalAutomation.Runtime.OperationParameters parameters = CreateParameters();
             parameters.Target = state.ExampleProject;
             parameters.OutputPathOverride = outputPathOverride;
-            parameters.GetOptions<EngineVersionOptions>().EnabledVersions = new[] { state.Engine.Version };
+            parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
             if (automationOptions != null)
             {
                 parameters.SetOptions(automationOptions);

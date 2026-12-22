@@ -44,7 +44,7 @@ public sealed class UnrealExtensionModule : IExtensionModule
         }
 
         registry.RegisterTargetFactory(new UnrealPathTargetFactory());
-        registry.RegisterSettingValueConverter(new EngineVersionListOptionValueConverter());
+        registry.RegisterSettingValueConverter(new EngineListOptionValueConverter());
         registry.RegisterSettingValueConverter(new TraceChannelListOptionValueConverter());
         RegisterContextActions(registry);
     }
