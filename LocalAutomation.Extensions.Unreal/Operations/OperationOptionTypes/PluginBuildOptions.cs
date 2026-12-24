@@ -23,5 +23,10 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationOptionTypes
         [property: DisplayName("Strict Includes")]
         [property: Description("Enables Unreal's stricter include validation during plugin builds.")]
         private bool strictIncludes = true;
+
+        [ObservableProperty]
+        [property: DisplayName("No Shared PCH")]
+        [property: Description("Packages the plugin without Unreal's shared precompiled header, so the UBA build cache can reuse compiled files. Usually faster for small plugins. Missing includes that the shared header hides cause build errors.")]
+        private bool noSharedPch;
     }
 }

@@ -87,7 +87,14 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 PluginBuildPlatformValidation.GetSelectedTargetPlatforms(pluginBuildOptions.BuildWin64, pluginBuildOptions.BuildLinux),
                 pluginBuildOptions.StrictIncludes);
             _builtTargetPlatforms = new List<string>();
-            return new Command(engine.GetRunUATPath(), buildPluginArguments.ToString());
+            Command command = new(engine.GetRunUATPath(), buildPluginArguments.ToString());
+            if (pluginBuildOptions.NoSharedPch)
+            {
+                // BuildPlugin does not forward custom UBT flags, but each UBT process it starts reads this variable.
+                command.EnvironmentVariables["UBT_EXTRA_ARGS"] = "-NoSharedPCH";
+            }
+
+            return command;
         }
 
         // Track Unreal's reported target platform list as it streams by so we do not need to retain the full log.
