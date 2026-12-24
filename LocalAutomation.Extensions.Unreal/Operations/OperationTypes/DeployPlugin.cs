@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using LocalAutomation.Commands;
 using LocalAutomation.Core;
 using LocalAutomation.Extensions.Abstractions;
+using LocalAutomation.Extensions.Unreal.Deployment;
 using LocalAutomation.Extensions.Unreal.Operations.BaseOperations;
 using LocalAutomation.Extensions.Unreal.Operations.OperationOptionTypes;
 using LocalAutomation.Extensions.Unreal.Unreal;
@@ -885,15 +886,14 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             }
 
             string pluginName = Path.GetFileName(Path.TrimEndingDirectorySeparator(sourcePluginSpecifier));
-            string[] matches = Directory.GetDirectories(hostProject.PluginsPath, "*", SearchOption.AllDirectories)
-                .Where(PluginPaths.Instance.IsTargetDirectory)
-                .Where(path => string.Equals(Path.GetFileName(path), pluginName, StringComparison.OrdinalIgnoreCase))
+            SB.UnrealUtilities.Plugin[] matches = hostProject.Plugins
+                .Where(plugin => plugin.Name.Equals(pluginName, StringComparison.OrdinalIgnoreCase))
                 .ToArray();
             return matches.Length switch
             {
                 0 => throw new DirectoryNotFoundException($"Could not resolve merge plugin '{sourcePluginSpecifier}' under '{hostProject.PluginsPath}'."),
-                1 => new SB.UnrealUtilities.Plugin(Path.GetFullPath(matches[0])).UPluginPath,
-                _ => throw new InvalidOperationException($"Merge plugin '{sourcePluginSpecifier}' is ambiguous: {string.Join(", ", matches)}")
+                1 => Path.GetFullPath(matches[0].UPluginPath),
+                _ => throw new InvalidOperationException($"Merge plugin '{sourcePluginSpecifier}' is ambiguous: {string.Join(", ", matches.Select(plugin => plugin.PluginPath))}")
             };
         }
 

@@ -8,6 +8,7 @@
   <ItemGroup>
     <PackageReference Include="SB.FileMaterialization" Version="$(SBUnrealLibrariesVersion)" />
     <PackageReference Include="SB.SystemUtilities" Version="$(SBUnrealLibrariesVersion)" />
+    <PackageReference Include="SB.UnrealMaterialization" Version="$(SBUnrealLibrariesVersion)" />
     <PackageReference Include="SB.UnrealPluginFlattening" Version="$(SBUnrealLibrariesVersion)" />
     <PackageReference Include="SB.UnrealUtilities" Version="$(SBUnrealLibrariesVersion)" />
     <PackageReference Include="bodong.PropertyModels" Version="11.3.11.1" />
