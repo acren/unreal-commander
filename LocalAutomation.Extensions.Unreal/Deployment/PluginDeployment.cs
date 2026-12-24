@@ -15,18 +15,32 @@ namespace LocalAutomation.Extensions.Unreal.Deployment
     /// <summary>Prepares deployment source, isolated Unreal projects, installed plugins and distribution archives.</summary>
     public static class PluginDeployment
     {
-        // Validation and cooking share a graph that leaves the Common Zen service available to concurrent package jobs.
-        private const string DeploymentDdcGraph = "InstalledNoZenLocalFallback";
+        /// <summary>
+        /// Gets the DDC graph that validation launches and cooks must select, or null when the engine default is safe.
+        /// </summary>
+        private static string? GetDeploymentDdcGraph(EngineVersion engineVersion)
+        {
+            /* An Unreal process restarts the shared Common Zen service when its Zen launch settings differ from those of the
+               running service, which breaks concurrent package jobs. UE 5.8 and 5.9 share the same settings. Earlier engines
+               differ, so they use the installed-engine graph that skips the local Zen backend. UE 5.9 has no such graph. */
+            return engineVersion < new EngineVersion(5, 8) ? "InstalledNoZenLocalFallback" : null;
+        }
 
-        /// <summary>Creates deployment validation flags with secondary-process semantics only for editor-based launches.</summary>
-        public static Arguments CreateValidationLaunchArguments(bool editorProcess)
+        /// <summary>
+        /// Creates deployment validation flags for one engine version, with secondary-process semantics only for
+        /// editor-based launches. The "ddc" argument is present only when the engine must avoid its default DDC graph.
+        /// </summary>
+        public static Arguments CreateValidationLaunchArguments(EngineVersion engineVersion, bool editorProcess)
         {
             Arguments arguments = new();
             // Deploy validation launches are controlled automation runs, so Unreal messaging stays disabled.
             arguments.SetFlag("NoMessaging");
-            /* Validation launches use the installed-engine DDC graph that skips the local Zen backend so they do not
-               restart the shared Common Zen service while package jobs are staging IoStore data. */
-            arguments.SetKeyValue("ddc", DeploymentDdcGraph);
+            // Validation can run while package jobs of other engines are staging data from the Common Zen service.
+            if (GetDeploymentDdcGraph(engineVersion) is { } ddcGraph)
+            {
+                arguments.SetKeyValue("ddc", ddcGraph);
+            }
+
             if (editorProcess)
             {
                 // Editor, editor-as-game and commandlet validation all receive Unreal's secondary-process semantics.
@@ -38,14 +52,16 @@ namespace LocalAutomation.Extensions.Unreal.Deployment
 
         /// <summary>
         /// Creates the explicit package-only BuildCookRun request used by prepared deployment branches. Caller-supplied
-        /// staging and cook roots keep package artifacts out of persistent project workspaces, while cooker arguments select
-        /// the installed no-Zen DDC graph used by validation processes.
+        /// staging and cook roots keep package artifacts out of persistent project workspaces, while the cooker uses the
+        /// same DDC graph as validation processes of that engine version.
         /// </summary>
-        public static BuildCookRunProjectRequest CreatePreparedProjectPackageRequest(BuildConfiguration configuration,
-            string stagingDirectory, string cookOutputDirectory, bool noDebugInfo = false)
+        public static BuildCookRunProjectRequest CreatePreparedProjectPackageRequest(EngineVersion engineVersion,
+            BuildConfiguration configuration, string stagingDirectory, string cookOutputDirectory, bool noDebugInfo = false)
         {
+            // A null option leaves the cooker on the engine's default graph.
+            string? cookerOptions = GetDeploymentDdcGraph(engineVersion) is { } ddcGraph ? $"-ddc={ddcGraph}" : null;
             return ProjectPackaging.CreatePackageOnlyRequest(configuration, stagingDirectory, cookOutputDirectory,
-                noDebugInfo: noDebugInfo, additionalCookerOptions: $"-ddc={DeploymentDdcGraph}");
+                noDebugInfo: noDebugInfo, additionalCookerOptions: cookerOptions);
         }
 
         /// <summary>Requires host enablement and stamps plugin integer version, source copyright and project version.</summary>

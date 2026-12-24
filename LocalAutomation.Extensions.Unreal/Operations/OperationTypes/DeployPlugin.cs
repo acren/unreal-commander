@@ -1087,21 +1087,23 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
 
         /// <summary>
         /// Binds deployment validation arguments to child options with generated flags before user text and DDC after it.
+        /// The launch parameters must already select exactly one engine, because the arguments depend on its version.
         /// </summary>
         private static void ApplyValidationLaunchFlags(global::LocalAutomation.Runtime.OperationParameters launchParameters, bool editorProcess)
         {
-            Arguments validationArguments = PluginDeployment.CreateValidationLaunchArguments(editorProcess);
+            Engine engine = launchParameters.GetOptions<EngineVersionOptions>().EnabledEngines.Single();
+            Arguments validationArguments = PluginDeployment.CreateValidationLaunchArguments(engine.Version, editorProcess);
             // Typed flags are generated before additional arguments, allowing explicit caller text to replace their keys.
             FlagOptions flagOptions = launchParameters.GetOptions<FlagOptions>();
             flagOptions.NoMessaging = validationArguments.HasArgument(nameof(FlagOptions.NoMessaging));
             flagOptions.Multiprocess = validationArguments.HasArgument(nameof(FlagOptions.Multiprocess));
 
-            // The deployment graph is the final DDC override; leave caller text in its original position and form.
+            // A deployment graph, when the engine needs one, is the final DDC override; leave caller text in its original position and form.
             AdditionalArgumentsOptions additionalArguments = launchParameters.GetOptions<AdditionalArgumentsOptions>();
             additionalArguments.Arguments = string.Join(' ', new[]
             {
                 additionalArguments.Arguments,
-                validationArguments.GetArgument("ddc")!.ToString()
+                validationArguments.GetArgument("ddc")?.ToString()
             }.Where(argument => !string.IsNullOrWhiteSpace(argument)));
         }
 
@@ -1213,7 +1215,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             string operationName = configuration == BuildConfiguration.Shipping ? "Package Demo Project" : "Package Prepared Project";
 
             return RunChildOperationAsync(
-                new ConfiguredBuildCookRunProjectOperation(operationName, PluginDeployment.CreatePreparedProjectPackageRequest(configuration, stagingRootPath, cookOutputPath, noDebugInfo: noDebugInfo)),
+                new ConfiguredBuildCookRunProjectOperation(operationName, PluginDeployment.CreatePreparedProjectPackageRequest(state.Engine.Version, configuration, stagingRootPath, cookOutputPath, noDebugInfo: noDebugInfo)),
                 parameters,
                 context,
                 required: true,
