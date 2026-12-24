@@ -108,7 +108,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                         .Task($"UE {engine.Version.MajorMinorString}", "Per-engine verification scope")
                         .Children(steps => steps
                             .Task("Prepare")
-                                .Describe("Resolve the installed plugin and extract the matching example project archive")
+                                .Describe("Permanently delete the deployed plugin copy if a store copy exists, resolve the installed plugin, and extract the matching example project archive")
                                 .Run(context => PrepareVerificationState(context, engine, verificationStates))
                             .Then("Build Editor Target")
                                 .Describe("Build the prepared verification project editor target before launch and package-only UAT")
@@ -173,6 +173,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             EngineVersion engineVersion = engine.Version;
             context.Logger.LogInformation($"Verifying plugin {plugin.Name} for {engineVersion.MajorMinorString}");
 
+            DeploymentVerification.RemoveDeployedCopyIfStoreCopyExists(engine, plugin.Name, context.Logger);
             SB.UnrealUtilities.Plugin installedPlugin = DeploymentVerification.ValidateInstalledPlugin(plugin.Model, engine);
             string pluginVersionName = plugin.Model.PluginDescriptor.VersionName;
             context.Logger.LogInformation($"Source plugin version: {pluginVersionName}");

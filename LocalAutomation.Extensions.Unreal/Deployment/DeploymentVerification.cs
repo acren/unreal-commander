@@ -16,6 +16,32 @@ namespace LocalAutomation.Extensions.Unreal.Deployment;
 /// <summary>Validates installed distributions and selects, extracts and prepares compatible example-project inputs.</summary>
 public static class DeploymentVerification
 {
+    /// <summary>
+    /// Permanently deletes the engine copy that Deploy Plugin installs when the engine also has another copy of the plugin.
+    /// </summary>
+    public static void RemoveDeployedCopyIfStoreCopyExists(Engine engine, string pluginName, ILogger logger)
+    {
+        // Deploy Plugin names its folder after the plugin. Store installs use a different folder name, so neither replaces the other.
+        string deployedPluginPath = engine.GetMarketplacePluginPath(pluginName);
+        if (!Directory.Exists(deployedPluginPath))
+        {
+            return;
+        }
+
+        string? storePluginPath = engine.FindInstalledPlugins(pluginName)
+            .Select(installedPlugin => installedPlugin.PluginPath)
+            .FirstOrDefault(pluginPath => !pluginPath.Equals(deployedPluginPath, StringComparison.OrdinalIgnoreCase));
+        if (storePluginPath == null)
+        {
+            return;
+        }
+
+        /* UBT compiles the build rules of every engine plugin together, so two copies define the same rule classes and fail
+           every build. The store copy is kept because it is the release that customers receive. */
+        logger.LogInformation("Removing deployed plugin copy '{DeployedPluginPath}' because the engine also has '{StorePluginPath}'.", deployedPluginPath, storePluginPath);
+        FileUtils.DeleteDirectory(deployedPluginPath);
+    }
+
     /// <summary>Requires an installed plugin whose version text includes the supplied source version.</summary>
     public static Plugin ValidateInstalledPlugin(Plugin sourcePlugin, Engine engine)
     {

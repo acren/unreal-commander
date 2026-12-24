@@ -32,6 +32,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LocalAutomation.Commands", 
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LocalAutomation.Avalonia.Tests", "LocalAutomation.Avalonia.Tests\LocalAutomation.Avalonia.Tests.csproj", "{83697E9C-C1E3-4169-8C18-81FCEAA9CA11}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LocalAutomation.Extensions.Unreal.Tests", "LocalAutomation.Extensions.Unreal.Tests\LocalAutomation.Extensions.Unreal.Tests.csproj", "{A47ACF66-5822-4440-A7C9-9542E7B46B66}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -261,6 +263,24 @@ Global
 		{83697E9C-C1E3-4169-8C18-81FCEAA9CA11}.Release|x64.Build.0 = Release|Any CPU
 		{83697E9C-C1E3-4169-8C18-81FCEAA9CA11}.Release|x86.ActiveCfg = Release|Any CPU
 		{83697E9C-C1E3-4169-8C18-81FCEAA9CA11}.Release|x86.Build.0 = Release|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Debug|x64.Build.0 = Debug|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Debug|x86.Build.0 = Debug|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Development|Any CPU.ActiveCfg = Debug|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Development|Any CPU.Build.0 = Debug|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Development|x64.ActiveCfg = Debug|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Development|x64.Build.0 = Debug|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Development|x86.ActiveCfg = Debug|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Development|x86.Build.0 = Debug|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Release|x64.ActiveCfg = Release|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Release|x64.Build.0 = Release|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Release|x86.ActiveCfg = Release|Any CPU
+		{A47ACF66-5822-4440-A7C9-9542E7B46B66}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
