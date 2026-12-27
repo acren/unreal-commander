@@ -124,16 +124,7 @@ public class OperationParameters : INotifyPropertyChanged
     /// </summary>
     public T GetOptions<T>() where T : OperationOptions
     {
-        Type optionsType = typeof(T);
-        T? existingOptions = GetOptionsInstance(optionsType) as T;
-        if (existingOptions != null)
-        {
-            return existingOptions;
-        }
-
-        T newOptions = (T)Activator.CreateInstance(optionsType)!;
-        SetOptions(newOptions);
-        return newOptions;
+        return (T)EnsureOptionsInstance(typeof(T));
     }
 
     /// <summary>
@@ -210,7 +201,7 @@ public class OperationParameters : INotifyPropertyChanged
 
         foreach (OperationOptions options in OptionsInstances)
         {
-            child.SetOptions((OperationOptions)options.Clone());
+            child.SetOptions(options.Clone());
         }
 
         return child;

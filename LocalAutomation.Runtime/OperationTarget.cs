@@ -127,7 +127,7 @@ public abstract class OperationTarget : IOperationTarget
     /// <summary>
     /// Gets a human-readable target type label derived from the runtime type name.
     /// </summary>
-    public string TypeName => SplitWordsByUppercase(GetType().Name);
+    public string TypeName => TypeNameFormatter.SplitWordsByUppercase(GetType().Name);
 
     /// <summary>
     /// Gets whether the target currently resolves to valid underlying data.
@@ -171,30 +171,5 @@ public abstract class OperationTarget : IOperationTarget
     public override int GetHashCode()
     {
         return TargetPath?.GetHashCode() ?? 0;
-    }
-
-    /// <summary>
-    /// Expands PascalCase type names into a spaced label for UI display.
-    /// </summary>
-    private static string SplitWordsByUppercase(string value)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return string.Empty;
-        }
-
-        using StringWriter writer = new();
-        for (int index = 0; index < value.Length; index++)
-        {
-            char current = value[index];
-            if (index > 0 && char.IsUpper(current))
-            {
-                writer.Write(' ');
-            }
-
-            writer.Write(current);
-        }
-
-        return writer.ToString();
     }
 }

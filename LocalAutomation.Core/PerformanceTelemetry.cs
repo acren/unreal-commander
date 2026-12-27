@@ -78,33 +78,4 @@ public static class PerformanceTelemetry
     {
         return StartActivity(string.IsNullOrWhiteSpace(memberName) ? "UnknownActivity" : memberName);
     }
-
-    /// <summary>
-    /// Starts one traced activity named after the supplied caller type and the calling member when a readable
-    /// <c>Class.Method</c> span name is sufficient.
-    /// </summary>
-    public static PerformanceActivityScope StartActivity<TCaller>([CallerMemberName] string memberName = "")
-    {
-        return StartActivity(BuildActivityName(typeof(TCaller), memberName));
-    }
-
-    /// <summary>
-    /// Formats one caller type and member into a readable <c>Class.Method</c> activity name.
-    /// </summary>
-    private static string BuildActivityName(Type callerType, string memberName)
-    {
-        string typeName = callerType?.Name ?? string.Empty;
-        int genericSuffixIndex = typeName.IndexOf('`');
-        if (genericSuffixIndex >= 0)
-        {
-            /* Strip generic arity markers so telemetry names stay readable even when the caller type is generic. */
-            typeName = typeName.Substring(0, genericSuffixIndex);
-        }
-
-        string formattedMemberName = string.IsNullOrWhiteSpace(memberName) ? "UnknownActivity" : memberName;
-        return string.IsNullOrWhiteSpace(typeName)
-            ? formattedMemberName
-            : typeName + "." + formattedMemberName;
-    }
-
 }

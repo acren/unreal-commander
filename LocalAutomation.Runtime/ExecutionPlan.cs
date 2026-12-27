@@ -58,15 +58,6 @@ public sealed class ExecutionPlan
     }
 
     /// <summary>
-    /// Returns the task identifiers that must complete before the provided task can run. Dependencies are stored
-    /// directly on each task as ID values.
-    /// </summary>
-    public IReadOnlyList<ExecutionTaskId> GetTaskDependencies(ExecutionTaskId taskId)
-    {
-        return Tasks.Single(task => task.Id == taskId).Dependencies;
-    }
-
-    /// <summary>
     /// Validates the supplied task set so hosts can trust that the plan is a well-formed DAG. Dependency integrity
     /// is guaranteed structurally because dependencies are authored as task identifiers that must resolve within the
     /// same plan.

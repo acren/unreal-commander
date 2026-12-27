@@ -19,7 +19,7 @@ public sealed class DebouncedBackgroundSaver<TState> : IDisposable where TState 
 
     private CancellationTokenSource? _delayCancellationSource;
     private bool _disposed;
-    private bool _hasPendingState;
+    // Null when no payload waits for a save.
     private TState? _pendingState;
 
     /// <summary>
@@ -47,11 +47,7 @@ public sealed class DebouncedBackgroundSaver<TState> : IDisposable where TState 
     /// </summary>
     public void RequestSave(TState state)
     {
-        if (state == null)
-        {
-            throw new ArgumentNullException(nameof(state));
-        }
-
+        ArgumentNullException.ThrowIfNull(state);
         QueueState(state, scheduleDelay: true);
     }
 
@@ -87,7 +83,6 @@ public sealed class DebouncedBackgroundSaver<TState> : IDisposable where TState 
 
             // A save already handed to the background writer may still complete, but queued stale state should not run.
             _pendingState = null;
-            _hasPendingState = false;
             delaySource = DetachDelayCancellationSource();
         }
 
@@ -129,8 +124,7 @@ public sealed class DebouncedBackgroundSaver<TState> : IDisposable where TState 
         lock (_gate)
         {
             ThrowIfDisposed();
-            _pendingState = _hasPendingState ? _mergeStates(_pendingState!, state) : state;
-            _hasPendingState = true;
+            _pendingState = _pendingState == null ? state : _mergeStates(_pendingState, state);
             previousDelaySource = DetachDelayCancellationSource();
 
             if (scheduleDelay)
@@ -176,24 +170,23 @@ public sealed class DebouncedBackgroundSaver<TState> : IDisposable where TState 
         {
             while (true)
             {
-                TState? stateToSave;
+                TState stateToSave;
                 lock (_gate)
                 {
-                    if (!_hasPendingState)
+                    if (_pendingState == null)
                     {
                         return;
                     }
 
                     stateToSave = _pendingState;
                     _pendingState = null;
-                    _hasPendingState = false;
                 }
 
                 try
                 {
                     // Run the save delegate on the thread pool so UI callers can flush without performing disk I/O on
                     // the dispatcher thread.
-                    await Task.Run(() => _saveState(stateToSave!)).ConfigureAwait(false);
+                    await Task.Run(() => _saveState(stateToSave)).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {

@@ -15,16 +15,6 @@ public static class ExecutionIdentifierFactory
         return new ExecutionPlanId(BuildSlug(parts));
     }
 
-    public static ExecutionTaskId CreateTaskId(ExecutionPlanId planId, params string?[] parts)
-    {
-        return new ExecutionTaskId(BuildSlug(Prepend(planId.Value, parts)));
-    }
-
-    public static ExecutionSessionId CreateSessionId(params string?[] parts)
-    {
-        return new ExecutionSessionId(BuildSlug(parts));
-    }
-
     private static string BuildSlug(IEnumerable<string?> parts)
     {
         StringBuilder builder = new();
@@ -64,14 +54,5 @@ public static class ExecutionIdentifierFactory
         }
 
         return value;
-    }
-
-    private static IEnumerable<string?> Prepend(string first, IEnumerable<string?> rest)
-    {
-        yield return first;
-        foreach (string? item in rest)
-        {
-            yield return item;
-        }
     }
 }

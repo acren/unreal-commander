@@ -78,6 +78,15 @@ internal record TaskSpec(
 /// </summary>
 public class ExecutionTask : INotifyPropertyChanged
 {
+    // Orders the outcomes that a finished child passes to its parent, most severe first.
+    private static readonly ExecutionTaskOutcome[] UnsuccessfulOutcomesBySeverity =
+    {
+        ExecutionTaskOutcome.Failed,
+        ExecutionTaskOutcome.Cancelled,
+        ExecutionTaskOutcome.Interrupted,
+        ExecutionTaskOutcome.Skipped
+    };
+
     /* Authored specification bundled into one record so cloning uses `with` syntax instead of manual property
        enumeration. Builder setters update this field via `_spec = _spec with { ... }`. */
     private TaskSpec _spec;
@@ -117,7 +126,7 @@ public class ExecutionTask : INotifyPropertyChanged
             throw new ArgumentException("Execution task title is required.", nameof(spec));
         }
 
-        _ = spec.Operation ?? throw new ArgumentNullException(nameof(spec));
+        ArgumentNullException.ThrowIfNull(spec.Operation, nameof(spec));
         _spec = spec;
         _children = new List<ExecutionTask>();
         _observedDependencies = new List<ExecutionTask>();
@@ -316,7 +325,7 @@ public class ExecutionTask : INotifyPropertyChanged
     public BufferedLogStream LogStream { get; }
 
     /// <summary>
-    /// Resets the task-owned subtree log metric basis for a fresh runtime session.
+    /// Clears the cached subtree warning/error counts for a fresh runtime session or a cleared session log.
     /// </summary>
     internal void ResetSubtreeMetrics()
     {
@@ -335,15 +344,6 @@ public class ExecutionTask : INotifyPropertyChanged
         {
             throw new InvalidOperationException($"Task '{Id}' subtree log counts cannot become negative.");
         }
-    }
-
-    /// <summary>
-    /// Clears the cached subtree warning/error counts for this task.
-    /// </summary>
-    internal void ResetSubtreeLogCounts()
-    {
-        _subtreeWarningCount = 0;
-        _subtreeErrorCount = 0;
     }
 
     /// <summary>
@@ -376,85 +376,39 @@ public class ExecutionTask : INotifyPropertyChanged
     /// Waits until this task is currently in the requested runtime state or transitions into it later during the current
     /// session lifetime.
     /// </summary>
-    public Task WaitForStateAsync(ExecutionTaskState targetState, CancellationToken cancellationToken = default)
+    public async Task WaitForStateAsync(ExecutionTaskState targetState, CancellationToken cancellationToken = default)
     {
-        if (cancellationToken.IsCancellationRequested)
+        cancellationToken.ThrowIfCancellationRequested();
+        TaskCompletionSource completionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Settles the wait when the task reaches the awaited state, or completes and so can no longer reach it.
+        void ObserveState(ExecutionTask task, ExecutionTaskState state, ExecutionTaskOutcome? outcome)
         {
-            return Task.FromCanceled(cancellationToken);
-        }
-
-        TaskCompletionSource<bool> completionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        CancellationTokenRegistration cancellationRegistration = default;
-        Action<ExecutionTask, ExecutionTaskState, ExecutionTaskOutcome?>? handler = null;
-
-        void Cleanup()
-        {
-            lock (_stateChangeSyncRoot)
-            {
-                if (handler != null)
-                {
-                    StateChanged -= handler;
-                }
-            }
-
-            cancellationRegistration.Dispose();
-        }
-
-        void CompleteSuccess()
-        {
-            Cleanup();
-            completionSource.TrySetResult(true);
-        }
-
-        void CompleteFailure(ExecutionTaskState? target)
-        {
-            Cleanup();
-            completionSource.TrySetException(CreateUnreachableStateException(target));
-        }
-
-        handler = (task, state, _) =>
-        {
-            if (!ReferenceEquals(task, this))
-            {
-                return;
-            }
-
             if (state == targetState)
             {
-                CompleteSuccess();
-                return;
+                completionSource.TrySetResult();
             }
-
-            if (state == ExecutionTaskState.Completed)
+            else if (state == ExecutionTaskState.Completed)
             {
-                CompleteFailure(targetState);
-            }
-        };
-
-        lock (_stateChangeSyncRoot)
-        {
-            if (_state == targetState)
-            {
-                return Task.CompletedTask;
-            }
-
-            if (_state == ExecutionTaskState.Completed)
-            {
-                return Task.FromException(CreateUnreachableStateException(targetState));
-            }
-
-            StateChanged += handler;
-            if (cancellationToken.CanBeCanceled)
-            {
-                cancellationRegistration = cancellationToken.Register(() =>
-                {
-                    Cleanup();
-                    completionSource.TrySetCanceled(cancellationToken);
-                });
+                completionSource.TrySetException(new InvalidOperationException($"Task '{Title}' ({Id}) completed before reaching awaited state '{targetState}'."));
             }
         }
 
-        return completionSource.Task;
+        // Subscribe and inspect as one step so a transition between the two cannot be missed.
+        lock (_stateChangeSyncRoot)
+        {
+            StateChanged += ObserveState;
+            ObserveState(this, _state, _outcome);
+        }
+
+        try
+        {
+            await completionSource.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            StateChanged -= ObserveState;
+        }
     }
 
     /// <summary>
@@ -620,11 +574,7 @@ public class ExecutionTask : INotifyPropertyChanged
     /// </summary>
     internal void AddChild(ExecutionTask child)
     {
-        if (child == null)
-        {
-            throw new ArgumentNullException(nameof(child));
-        }
-
+        ArgumentNullException.ThrowIfNull(child);
         if (_children.Any(existing => existing.Id == child.Id))
         {
             return;
@@ -649,11 +599,7 @@ public class ExecutionTask : INotifyPropertyChanged
     /// </summary>
     internal void ObserveDependency(ExecutionTask dependency)
     {
-        if (dependency == null)
-        {
-            throw new ArgumentNullException(nameof(dependency));
-        }
-
+        ArgumentNullException.ThrowIfNull(dependency);
         if (dependency.Id == Id)
         {
             throw new InvalidOperationException($"Task '{Id}' cannot observe itself as a dependency.");
@@ -686,11 +632,7 @@ public class ExecutionTask : INotifyPropertyChanged
     /// </summary>
     private void HandleObservedTaskChanged(ExecutionTask observedTask, ExecutionTaskState _, ExecutionTaskOutcome? __)
     {
-        if (observedTask == null)
-        {
-            throw new ArgumentNullException(nameof(observedTask));
-        }
-
+        ArgumentNullException.ThrowIfNull(observedTask);
         RefreshDerivedStateFromObservations();
     }
 
@@ -718,11 +660,7 @@ public class ExecutionTask : INotifyPropertyChanged
     /// </summary>
     internal void AttachActiveExecution(Task<OperationResult> executionTask)
     {
-        if (executionTask == null)
-        {
-            throw new ArgumentNullException(nameof(executionTask));
-        }
-
+        ArgumentNullException.ThrowIfNull(executionTask);
         lock (_activeExecutionSyncRoot)
         {
             if (_activeExecutionTask != null)
@@ -740,11 +678,7 @@ public class ExecutionTask : INotifyPropertyChanged
     /// </summary>
     internal void ClearActiveExecution(Task<OperationResult> executionTask)
     {
-        if (executionTask == null)
-        {
-            throw new ArgumentNullException(nameof(executionTask));
-        }
-
+        ArgumentNullException.ThrowIfNull(executionTask);
         lock (_activeExecutionSyncRoot)
         {
             if (!ReferenceEquals(_activeExecutionTask, executionTask))
@@ -761,7 +695,7 @@ public class ExecutionTask : INotifyPropertyChanged
     /// </summary>
     internal async Task<OperationResult> RunBodyAsync(Func<Task<OperationResult>> executeAsync)
     {
-        _ = executeAsync ?? throw new ArgumentNullException(nameof(executeAsync));
+        ArgumentNullException.ThrowIfNull(executeAsync);
         EnterBodyExecution();
         try
         {
@@ -798,7 +732,7 @@ public class ExecutionTask : INotifyPropertyChanged
     /// </summary>
     internal async Task<OperationResult> RunInsertedChildWaitAsync(Func<Action, Task<OperationResult>> waitAsync)
     {
-        _ = waitAsync ?? throw new ArgumentNullException(nameof(waitAsync));
+        ArgumentNullException.ThrowIfNull(waitAsync);
         bool enteredInsertedChildWait = false;
         try
         {
@@ -910,7 +844,7 @@ public class ExecutionTask : INotifyPropertyChanged
     /// <summary>
     /// Updates builder-owned presentation metadata before the task graph becomes a live runtime session.
     /// </summary>
-    internal void SetDescription(string description)
+    internal void SetDescription(string? description)
     {
         _spec = _spec with { Description = description ?? string.Empty };
     }
@@ -963,15 +897,8 @@ public class ExecutionTask : INotifyPropertyChanged
     /// </summary>
     private ExecutionTask GetOperationRoot()
     {
-        for (ExecutionTask? currentTask = this; currentTask != null; currentTask = currentTask.Parent)
-        {
-            if (currentTask.IsOperationRoot)
-            {
-                return currentTask;
-            }
-        }
-
-        throw new InvalidOperationException($"Task '{Id}' is not contained within any operation root.");
+        return SelfAndAncestors().FirstOrDefault(task => task.IsOperationRoot)
+            ?? throw new InvalidOperationException($"Task '{Id}' is not contained within any operation root.");
     }
 
     /// <summary>
@@ -1003,7 +930,7 @@ public class ExecutionTask : INotifyPropertyChanged
     /// </summary>
     internal void SetExecutionLocks(IReadOnlyList<ExecutionLock> executionLocks)
     {
-        _ = executionLocks ?? throw new ArgumentNullException(nameof(executionLocks));
+        ArgumentNullException.ThrowIfNull(executionLocks);
         // Static lock declarations are stored as a context-independent resolver so all task-authored locks use one path.
         IReadOnlyList<ExecutionLock> normalizedLocks = NormalizeExecutionLocks(executionLocks);
         _spec = _spec with
@@ -1018,7 +945,7 @@ public class ExecutionTask : INotifyPropertyChanged
     /// </summary>
     internal void SetExecutionLocks(Func<IOperationParameterContext, IEnumerable<ExecutionLock>> resolveExecutionLocks)
     {
-        _ = resolveExecutionLocks ?? throw new ArgumentNullException(nameof(resolveExecutionLocks));
+        ArgumentNullException.ThrowIfNull(resolveExecutionLocks);
         _spec = _spec with
         {
             ResolveExecutionLocks = context => NormalizeExecutionLocks(resolveExecutionLocks(context))
@@ -1030,7 +957,7 @@ public class ExecutionTask : INotifyPropertyChanged
     /// </summary>
     private static IReadOnlyList<ExecutionLock> NormalizeExecutionLocks(IEnumerable<ExecutionLock> executionLocks)
     {
-        _ = executionLocks ?? throw new ArgumentNullException(nameof(executionLocks));
+        ArgumentNullException.ThrowIfNull(executionLocks);
         return executionLocks
             .Where(executionLock => executionLock != null)
             .Distinct()
@@ -1064,14 +991,6 @@ public class ExecutionTask : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Controls whether this authored task is hidden in the graph projection until debugging reveals internal nodes.
-    /// </summary>
-    internal void SetHiddenInGraph(bool isHiddenInGraph)
-    {
-        _spec = _spec with { IsHiddenInGraph = isHiddenInGraph };
-    }
-
-    /// <summary>
     /// Marks this authored task as a comparable branch for task tables.
     /// </summary>
     internal void SetShownAsColumn()
@@ -1097,6 +1016,36 @@ public class ExecutionTask : INotifyPropertyChanged
         {
             value = typedValue;
             return true;
+        }
+
+        value = null;
+        return false;
+    }
+
+    /// <summary>
+    /// Reads previously stored data from this task or its nearest ancestor that has it. Throws when none has it.
+    /// </summary>
+    internal T GetData<T>() where T : class
+    {
+        if (!TryGetData(out T? value))
+        {
+            throw new InvalidOperationException($"No execution data of type '{typeof(T).FullName}' is available for task '{Title}' or its ancestors.");
+        }
+
+        return value ?? throw new InvalidOperationException($"Execution data '{typeof(T).FullName}' was resolved as null for task '{Title}'.");
+    }
+
+    /// <summary>
+    /// Tries to read previously stored data from this task or its nearest ancestor that has it.
+    /// </summary>
+    internal bool TryGetData<T>(out T? value) where T : class
+    {
+        foreach (ExecutionTask task in SelfAndAncestors())
+        {
+            if (task.TryGetLocalData(out value))
+            {
+                return true;
+            }
         }
 
         value = null;
@@ -1179,16 +1128,6 @@ public class ExecutionTask : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Creates a consistent exception when a caller waits for a state the task can no longer reach.
-    /// </summary>
-    private InvalidOperationException CreateUnreachableStateException(ExecutionTaskState? targetState)
-    {
-        return targetState == null
-            ? new InvalidOperationException($"Task '{Title}' ({Id}) completed before one or more awaited states were reached.")
-            : new InvalidOperationException($"Task '{Title}' ({Id}) completed before reaching awaited state '{targetState}'.");
-    }
-
-    /// <summary>
     /// Returns whether all direct dependencies for this task are satisfied strongly enough for downstream work to start.
     /// Resolves dependency IDs by walking the tree from the root. The O(n) walk per dependency is acceptable for trees
     /// of 10-100 nodes and keeps dependency storage in authored task specs instead of maintaining cached object
@@ -1256,6 +1195,9 @@ public class ExecutionTask : INotifyPropertyChanged
             return TaskStartState.NoStartableWork;
         }
 
+        /* Direct task lock wait happens before the task has ever reached Running, so StartedAt remains unset. Rolled-up
+           descendant lock wait can also use the AwaitingLock state, but those parents already have StartedAt once their
+           own body began executing. */
         if (State == ExecutionTaskState.AwaitingLock && StartedAt == null)
         {
             return TaskStartState.AwaitingLock;
@@ -1293,17 +1235,6 @@ public class ExecutionTask : INotifyPropertyChanged
         }
 
         return GetTaskStartState();
-    }
-
-    /// <summary>
-    /// Returns whether this task's own executable body is the task currently waiting on an execution lock. Direct task
-    /// lock wait happens before the task has ever reached Running, so StartedAt remains unset. Rolled-up descendant lock
-    /// wait can also use the AwaitingLock state, but those parents already have StartedAt once their own body
-    /// began executing.
-    /// </summary>
-    internal bool IsOwnWorkWaitingForExecutionLock()
-    {
-        return GetOwnWorkStartStateIgnoringAncestors() == TaskStartState.AwaitingLock;
     }
 
     /// <summary>
@@ -1386,111 +1317,72 @@ public class ExecutionTask : INotifyPropertyChanged
             return (ExecutionTaskState.Completed, ExecutionTaskOutcome.Disabled);
         }
 
-        TaskStartState ownStartState = GetOwnWorkStartStateIgnoringAncestors();
-        TaskStartState subtreeStartState = ownStartState;
-        bool ownTaskIsWaitingForExecutionLock = ownStartState == TaskStartState.AwaitingLock;
+        // An unsuccessful outcome of the task itself settles the whole subtree, whatever its children still do.
+        if (Outcome is ExecutionTaskOutcome.Failed or ExecutionTaskOutcome.Cancelled or ExecutionTaskOutcome.Interrupted or ExecutionTaskOutcome.Skipped)
+        {
+            return (ExecutionTaskState.Completed, Outcome);
+        }
+
+        /* The scheduler frontier for this subtree includes descendant work, not only the task's own local body. That keeps
+           parent lock-wait and dependency-wait rollups tied to the next reachable frontier when descendant work dominates
+           while the task itself is still running or queued. */
+        TaskStartState subtreeStartState = GetOwnWorkStartStateIgnoringAncestors();
         /* Fold the direct-child contribution into one contiguous block here so parent rollup logic can read all child
            facts in one place without needing a separate helper type that merely transports these locals elsewhere. */
-        bool childHasStartedWork = false;
         bool hasReadyChild = false;
         bool hasRunningChild = false;
-        bool hasWaitingForExecutionLockChild = false;
         bool hasExternalDependencyWaitChild = false;
-        bool hasQueuedChild = false;
         bool hasNonTerminalChild = false;
-        ExecutionTask? failedChildTask = null;
-        ExecutionTask? cancelledChildTask = null;
-        ExecutionTask? interruptedChildTask = null;
-        ExecutionTask? skippedChildTask = null;
-        bool allChildrenDisabled = _children.Count > 0;
         foreach (ExecutionTask childTask in _children)
         {
             TaskStartState childStartState = childTask.GetReachableTaskStartStateForParentRollup();
             subtreeStartState = CombineSubtreeStartStates(subtreeStartState, childStartState);
-            /* Each child's observed state and outcome already roll up its whole subtree, so the parent can infer whether
-               work started anywhere below that child from the direct-child snapshot. A child whose runtime lifecycle is
-               Running must count as running even when its scheduler frontier is dominated by deeper lock-wait work,
-               because lifecycle rollup and scheduler frontier priority answer different questions. */
-            childHasStartedWork |= childTask.HasStarted;
+            /* A child whose runtime lifecycle is Running must count as running even when its scheduler frontier is
+               dominated by deeper lock-wait work, because lifecycle rollup and scheduler frontier priority answer
+               different questions. */
             hasReadyChild |= childStartState == TaskStartState.Ready;
             hasRunningChild |= childTask.State == ExecutionTaskState.Running || childStartState == TaskStartState.Running;
-            hasWaitingForExecutionLockChild |= childStartState == TaskStartState.AwaitingLock;
             hasExternalDependencyWaitChild |= childStartState == TaskStartState.AwaitingDependency
                 && childTask.HasExternalDependencyWaitInSubtree(this);
-            hasQueuedChild |= childTask.State is ExecutionTaskState.Queued or ExecutionTaskState.Planned;
             hasNonTerminalChild |= childTask.State != ExecutionTaskState.Completed;
-            failedChildTask ??= childTask.Outcome == ExecutionTaskOutcome.Failed ? childTask : null;
-            cancelledChildTask ??= childTask.Outcome == ExecutionTaskOutcome.Cancelled ? childTask : null;
-            interruptedChildTask ??= childTask.Outcome == ExecutionTaskOutcome.Interrupted ? childTask : null;
-            skippedChildTask ??= childTask.Outcome == ExecutionTaskOutcome.Skipped ? childTask : null;
-            allChildrenDisabled &= childTask.Outcome == ExecutionTaskOutcome.Disabled;
         }
 
-        bool subtreeHasStarted = HasStarted || childHasStartedWork;
-        /* The scheduler frontier for this subtree includes descendant work, not only the task's own local body. That keeps
-           parent lock-wait and dependency-wait rollups tied to the next reachable frontier when descendant work dominates
-           while the task itself is still running or queued. */
-        bool ownTaskIsRunning = State == ExecutionTaskState.Running && subtreeStartState == TaskStartState.Running;
-        bool ownTaskIsQueued = State == ExecutionTaskState.Queued && subtreeStartState is TaskStartState.Ready or TaskStartState.AwaitingDependency;
-        bool subtreeIsPureDependencyWait = subtreeHasStarted
-            && !ownTaskIsRunning
-            && !ownTaskIsWaitingForExecutionLock
-            && hasExternalDependencyWaitChild
-            && !hasRunningChild
-            && !hasWaitingForExecutionLockChild
-            && !hasReadyChild;
-
-        ExecutionTaskState parentState;
-        if (Outcome is ExecutionTaskOutcome.Failed or ExecutionTaskOutcome.Cancelled or ExecutionTaskOutcome.Interrupted or ExecutionTaskOutcome.Skipped)
-        {
-            parentState = ExecutionTaskState.Completed;
-        }
         /* Active work remains the strongest non-terminal signal. If no direct child is actually running, a reachable
            execution-lock waiter should surface as the parent state even when other descendants are dependency-blocked. */
-        else if (ownTaskIsRunning || hasRunningChild)
+        if (hasRunningChild || State == ExecutionTaskState.Running && subtreeStartState == TaskStartState.Running)
         {
-            parentState = ExecutionTaskState.Running;
-        }
-        else if (ownTaskIsWaitingForExecutionLock || hasWaitingForExecutionLockChild)
-        {
-            parentState = ExecutionTaskState.AwaitingLock;
-        }
-        else if (subtreeIsPureDependencyWait)
-        {
-            parentState = ExecutionTaskState.AwaitingDependency;
-        }
-        else if (ownTaskIsQueued || hasQueuedChild || hasExternalDependencyWaitChild || hasNonTerminalChild)
-        {
-            parentState = subtreeHasStarted || Outcome != null
-                ? ExecutionTaskState.Running
-                : ExecutionTaskState.Queued;
-        }
-        else
-        {
-            parentState = ExecutionTaskState.Completed;
+            return (ExecutionTaskState.Running, null);
         }
 
-        ExecutionTaskOutcome? parentOutcome = Outcome is ExecutionTaskOutcome.Failed or ExecutionTaskOutcome.Cancelled or ExecutionTaskOutcome.Interrupted or ExecutionTaskOutcome.Skipped
-            ? Outcome
-            : ownTaskIsRunning || ownTaskIsWaitingForExecutionLock || ownTaskIsQueued || subtreeIsPureDependencyWait || hasQueuedChild || hasRunningChild || hasWaitingForExecutionLockChild || hasExternalDependencyWaitChild || hasNonTerminalChild
-                ? null
-                : failedChildTask != null
-                    ? ExecutionTaskOutcome.Failed
-                    : cancelledChildTask != null
-                        ? ExecutionTaskOutcome.Cancelled
-                        : interruptedChildTask != null
-                            ? ExecutionTaskOutcome.Interrupted
-                            : allChildrenDisabled
-                                ? ExecutionTaskOutcome.Disabled
-                                : skippedChildTask != null
-                                    ? ExecutionTaskOutcome.Skipped
-                                    : ExecutionTaskOutcome.Completed;
-        if (parentOutcome == ExecutionTaskOutcome.Completed && hasNonTerminalChild)
+        // A lock wait has the highest frontier priority, so the subtree frontier shows it for the task or any child.
+        if (subtreeStartState == TaskStartState.AwaitingLock)
         {
-            throw new InvalidOperationException($"Task '{Id}' cannot roll up to completed while child work is still non-terminal.");
+            return (ExecutionTaskState.AwaitingLock, null);
         }
 
-        return (parentState, parentOutcome);
+        // Started work that can only continue after an outside dependency is a pure dependency wait.
+        if (HasStartedSubtree && hasExternalDependencyWaitChild && !hasReadyChild)
+        {
+            return (ExecutionTaskState.AwaitingDependency, null);
+        }
+
+        bool ownTaskIsQueued = State == ExecutionTaskState.Queued && subtreeStartState is TaskStartState.Ready or TaskStartState.AwaitingDependency;
+        if (ownTaskIsQueued || hasNonTerminalChild)
+        {
+            return (HasStartedSubtree || Outcome != null ? ExecutionTaskState.Running : ExecutionTaskState.Queued, null);
+        }
+
+        // Every child is finished here, so the most severe child outcome becomes the outcome of this task.
+        foreach (ExecutionTaskOutcome outcome in UnsuccessfulOutcomesBySeverity)
+        {
+            if (_children.Any(child => child.Outcome == outcome))
+            {
+                return (ExecutionTaskState.Completed, outcome);
+            }
+        }
+
+        bool allChildrenDisabled = _children.Count > 0 && _children.All(child => child.Outcome == ExecutionTaskOutcome.Disabled);
+        return (ExecutionTaskState.Completed, allChildrenDisabled ? ExecutionTaskOutcome.Disabled : ExecutionTaskOutcome.Completed);
     }
 
     /// <summary>
@@ -1500,11 +1392,7 @@ public class ExecutionTask : INotifyPropertyChanged
     /// </summary>
     internal bool HasExternalDependencyWaitInSubtree(ExecutionTask scopeRoot)
     {
-        if (scopeRoot == null)
-        {
-            throw new ArgumentNullException(nameof(scopeRoot));
-        }
-
+        ArgumentNullException.ThrowIfNull(scopeRoot);
         if (!AreDependenciesSatisfied())
         {
             return HasUnsatisfiedDependenciesOutsideScope(scopeRoot);
@@ -1536,6 +1424,17 @@ public class ExecutionTask : INotifyPropertyChanged
     /// Returns whether this task has reached a terminal runtime state.
     /// </summary>
     internal bool IsTerminal => State == ExecutionTaskState.Completed;
+
+    /// <summary>
+    /// Returns this task, then its parent, and so on up to the root of the execution tree.
+    /// </summary>
+    internal IEnumerable<ExecutionTask> SelfAndAncestors()
+    {
+        for (ExecutionTask? task = this; task != null; task = task._parent)
+        {
+            yield return task;
+        }
+    }
 
     /// <summary>
     /// Walks up the parent chain to find the root of the execution tree. Used by dependency resolution to locate
@@ -1636,21 +1535,7 @@ public class ExecutionTask : INotifyPropertyChanged
     /// </summary>
     internal IReadOnlyList<ExecutionTaskId> GetSubtreeIds()
     {
-        List<ExecutionTaskId> subtreeIds = new() { Id };
-        CollectDescendantIds(subtreeIds);
-        return subtreeIds;
-    }
-
-    /// <summary>
-    /// Recursively collects all descendant task ids beneath this task into the provided collection.
-    /// </summary>
-    private void CollectDescendantIds(ICollection<ExecutionTaskId> descendantTaskIds)
-    {
-        foreach (ExecutionTask child in _children)
-        {
-            descendantTaskIds.Add(child.Id);
-            child.CollectDescendantIds(descendantTaskIds);
-        }
+        return GetAllTasks().Select(task => task.Id).ToList();
     }
 
     /// <summary>
@@ -1659,16 +1544,7 @@ public class ExecutionTask : INotifyPropertyChanged
     /// </summary>
     public string GetDisplayPath()
     {
-        List<string> segments = new();
-        ExecutionTask? currentTask = this;
-        while (currentTask != null)
-        {
-            segments.Add(currentTask.Title);
-            currentTask = currentTask._parent;
-        }
-
-        segments.Reverse();
-        return string.Join(" > ", segments);
+        return string.Join(" > ", SelfAndAncestors().Reverse().Select(task => task.Title));
     }
 
     /// <summary>

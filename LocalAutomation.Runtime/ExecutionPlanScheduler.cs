@@ -35,9 +35,8 @@ public sealed class ExecutionPlanScheduler
     private CancellationToken _executionCancellationToken;
     private SchedulerStopReason _stopReason;
     private bool _encounteredFailure;
-    private bool _encounteredCancellation;
-    private DateTime _lastCompletionHandledAtUtc = DateTime.MinValue;
-    private ExecutionTaskId? _lastCompletedTaskId;
+    // Feeds the latency telemetry between one handled completion and the next scheduling pass or task start.
+    private (ExecutionTaskId TaskId, DateTime HandledAtUtc)? _lastCompletion;
 
     /// <summary>
     /// Creates a scheduler that routes task-state updates through the provided logger/session pair.
@@ -57,8 +56,9 @@ public sealed class ExecutionPlanScheduler
         using CancellationTokenSource schedulerCancellationSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _schedulerCancellationSource = schedulerCancellationSource;
         _executionCancellationToken = schedulerCancellationSource.Token;
-        ExecutionLocks.Changed += HandleExecutionLocksChanged;
-        _session.TaskGraphChanged += HandleSessionWorkChanged;
+        // A lock-table or live-graph change may make waiting or new work startable.
+        ExecutionLocks.Changed += SignalWorkAvailable;
+        _session.TaskGraphChanged += SignalWorkAvailable;
         _session.TaskStateChanged += HandleSessionTaskChanged;
         try
         {
@@ -103,7 +103,7 @@ public sealed class ExecutionPlanScheduler
                            whether work is stranded behind a non-running parent scope or missing dependency. */
                         _logger.LogWarning(
                             "Scheduler found no active running tasks and no new work to start. Marking incomplete executable tasks as unsatisfied: [{IncompleteTaskIds}]",
-                            string.Join(", ", incompleteTaskIds.Select(taskId => taskId.Value)));
+                            string.Join(", ", incompleteTaskIds));
                         MarkUnsatisfiedTasks(incompleteTaskIds);
                         _encounteredFailure = true;
                         break;
@@ -125,8 +125,8 @@ public sealed class ExecutionPlanScheduler
         finally
         {
             ReleaseAllActiveExecutionLockScopes();
-            ExecutionLocks.Changed -= HandleExecutionLocksChanged;
-            _session.TaskGraphChanged -= HandleSessionWorkChanged;
+            ExecutionLocks.Changed -= SignalWorkAvailable;
+            _session.TaskGraphChanged -= SignalWorkAvailable;
             _session.TaskStateChanged -= HandleSessionTaskChanged;
             lock (_executionCancellationSyncRoot)
             {
@@ -169,21 +169,9 @@ public sealed class ExecutionPlanScheduler
     /// </summary>
     internal async Task<OperationResult> WaitForInsertedChildTasksAsync(Operation operation, ExecutionTaskContext parentContext, ChildTaskMergeResult mergeResult)
     {
-        if (operation == null)
-        {
-            throw new ArgumentNullException(nameof(operation));
-        }
-
-        if (parentContext == null)
-        {
-            throw new ArgumentNullException(nameof(parentContext));
-        }
-
-        if (mergeResult == null)
-        {
-            throw new ArgumentNullException(nameof(mergeResult));
-        }
-
+        ArgumentNullException.ThrowIfNull(operation);
+        ArgumentNullException.ThrowIfNull(parentContext);
+        ArgumentNullException.ThrowIfNull(mergeResult);
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionPlanScheduler.WaitForInsertedChildTasks")
             .SetTag("parent.task.id", parentContext.TaskId.Value)
             .SetTag("child.operation", operation.OperationName)
@@ -197,7 +185,7 @@ public sealed class ExecutionPlanScheduler
             mergeResult.RootTask.Title,
             mergeResult.RootTask.Id,
             parentContext.TaskId,
-            string.Join(", ", mergeResult.InsertedTaskIds.Select(taskId => taskId.Value)));
+            string.Join(", ", mergeResult.InsertedTaskIds));
 
         if (mergeResult.InsertedTaskIds.Count == 0)
         {
@@ -216,13 +204,10 @@ public sealed class ExecutionPlanScheduler
 
             /* The child-operation wait boundary decides whether the parent body stays alive. Log both entry and exit so
                the next launch log can distinguish a real wait from an immediate return or cancellation. */
-            List<ExecutionTaskId> initiallyNonTerminalTaskIds = mergeResult.InsertedTaskIds
-                .Where(taskId => !_session.IsTaskTerminal(taskId))
-                .ToList();
             _logger.LogDebug(
                 "Starting inserted-task wait for child operation '{ChildOperation}'. Non-terminal task ids at wait start=[{NonTerminalTaskIds}]",
                 operation.OperationName,
-                string.Join(", ", initiallyNonTerminalTaskIds.Select(taskId => taskId.Value)));
+                string.Join(", ", GetNonTerminalTaskIds(mergeResult.InsertedTaskIds)));
 
             try
             {
@@ -230,26 +215,21 @@ public sealed class ExecutionPlanScheduler
             }
             catch (OperationCanceledException)
             {
-                List<ExecutionTaskId> remainingTaskIds = mergeResult.InsertedTaskIds
-                    .Where(taskId => !_session.IsTaskTerminal(taskId))
-                    .ToList();
                 _logger.LogWarning(
                     "Inserted-task wait for child operation '{ChildOperation}' was cancelled. Remaining non-terminal task ids=[{RemainingTaskIds}]",
                     operation.OperationName,
-                    string.Join(", ", remainingTaskIds.Select(taskId => taskId.Value)));
+                    string.Join(", ", GetNonTerminalTaskIds(mergeResult.InsertedTaskIds)));
                 throw;
             }
         }
 
-        List<ExecutionTaskId> nonTerminalInsertedTaskIds = mergeResult.InsertedTaskIds
-            .Where(taskId => !_session.IsTaskTerminal(taskId))
-            .ToList();
+        IReadOnlyList<ExecutionTaskId> nonTerminalInsertedTaskIds = GetNonTerminalTaskIds(mergeResult.InsertedTaskIds);
         if (nonTerminalInsertedTaskIds.Count > 0)
         {
             _logger.LogError(
                 "Child operation '{ChildOperation}' wait returned before inserted tasks reached terminal state. Non-terminal ids=[{NonTerminalTaskIds}]",
                 operation.OperationName,
-                string.Join(", ", nonTerminalInsertedTaskIds.Select(taskId => taskId.Value)));
+                string.Join(", ", nonTerminalInsertedTaskIds));
             throw new InvalidOperationException($"Child operation '{operation.OperationName}' returned before all inserted tasks reached terminal state.");
         }
 
@@ -264,19 +244,11 @@ public sealed class ExecutionPlanScheduler
     }
 
     /// <summary>
-    /// Signals the scheduler whenever the live graph changes in a way that may have created newly startable work.
+    /// Returns the supplied tasks that have not reached a terminal state.
     /// </summary>
-    private void HandleSessionWorkChanged()
+    private IReadOnlyList<ExecutionTaskId> GetNonTerminalTaskIds(IEnumerable<ExecutionTaskId> taskIds)
     {
-        SignalWorkAvailable();
-    }
-
-    /// <summary>
-    /// Wakes the scheduler when the global execution-lock table changes and lock waiters may be startable now.
-    /// </summary>
-    private void HandleExecutionLocksChanged()
-    {
-        SignalWorkAvailable();
+        return taskIds.Where(taskId => !_session.IsTaskTerminal(taskId)).ToList();
     }
 
     /// <summary>
@@ -321,8 +293,7 @@ public sealed class ExecutionPlanScheduler
     /// </summary>
     private bool TryAcquireExecutionLocksForStart(ExecutionTask visibleTask, ExecutionTask executingTask, DownstreamWorkScore downstreamWork)
     {
-        ExecutionTaskRuntimeServices runtime = new(_session, this, CreateTaskLogger);
-        IReadOnlyList<PendingExecutionLockScope> pendingScopes = GetPendingExecutionLockScopes(executingTask, runtime);
+        IReadOnlyList<PendingExecutionLockScope> pendingScopes = GetPendingExecutionLockScopes(executingTask);
         if (pendingScopes.Count == 0)
         {
             return true;
@@ -330,10 +301,7 @@ public sealed class ExecutionPlanScheduler
 
         int priority = downstreamWork.Count;
         ILogger executingTaskLogger = CreateTaskLogger(executingTask.Id);
-        IReadOnlyList<(ExecutionTask Owner, IReadOnlyList<ExecutionTaskId> OwnerAncestry, ExecutionTaskBodyStatus BodyStatusOnGrant, IReadOnlyList<ExecutionLock> Locks)> lockGroups = pendingScopes
-            .Select(scope => (scope.Owner, GetOwnerAncestry(scope.Owner), scope.BodyStatusOnGrant, scope.Locks))
-            .ToList();
-        if (!ExecutionLocks.TryAcquireOrWait(visibleTask.Id, lockGroups, priority, out IReadOnlyList<IAsyncDisposable> acquiredHandles))
+        if (!ExecutionLocks.TryAcquireOrWait(visibleTask.Id, pendingScopes, priority, out IReadOnlyList<IDisposable> acquiredHandles))
         {
             LogDownstreamWorkEvidence(executingTaskLogger, visibleTask, executingTask, downstreamWork, granted: false);
             MarkTaskWaitingForExecutionLocks(visibleTask, executingTask, pendingScopes.SelectMany(scope => scope.Locks).ToList(), priority);
@@ -369,20 +337,19 @@ public sealed class ExecutionPlanScheduler
     /// contribute reservation behavior when their body status allows descendant work; the concrete executable task body
     /// contributes active ownership.
     /// </summary>
-    private IReadOnlyList<PendingExecutionLockScope> GetPendingExecutionLockScopes(ExecutionTask executingTask, ExecutionTaskRuntimeServices runtime)
+    private IReadOnlyList<PendingExecutionLockScope> GetPendingExecutionLockScopes(ExecutionTask executingTask)
     {
         HashSet<string> reservationKeys = new(StringComparer.Ordinal);
         List<PendingExecutionLockScope> pendingScopes = new();
-        foreach (ExecutionTask owner in GetExecutionLockOwners(executingTask))
+        /* Walk from the root down to the executable task. The chain includes the executable task itself so body locks and
+           container reservations use one admission path. */
+        foreach (ExecutionTask owner in executingTask.SelfAndAncestors().Reverse())
         {
             if (_activeExecutionLockScopes.TryGetValue(owner.Id, out ActiveExecutionLockScope? activeScope))
             {
-                if (HasReservationBehavior(owner.BodyStatus))
+                if (ExecutionLocks.HasReservationBehavior(owner.BodyStatus))
                 {
-                    foreach (string key in activeScope.Keys)
-                    {
-                        reservationKeys.Add(key);
-                    }
+                    reservationKeys.UnionWith(activeScope.Keys);
                 }
 
                 continue;
@@ -394,19 +361,15 @@ public sealed class ExecutionPlanScheduler
                 continue;
             }
 
-            ExecutionParameterContext parameterContext = new(owner.Id, owner.Title, CreateTaskLogger(owner.Id), _executionCancellationToken, owner.Operation, runtime);
-            IReadOnlyList<ExecutionLock> ownerLocks = owner.GetExecutionScopeLocks(parameterContext);
+            IReadOnlyList<ExecutionLock> ownerLocks = ResolveExecutionScopeLocks(owner);
             if (ownerLocks.Count == 0)
             {
                 continue;
             }
 
-            if (HasReservationBehavior(bodyStatusOnGrant))
+            if (ExecutionLocks.HasReservationBehavior(bodyStatusOnGrant))
             {
-                foreach (ExecutionLock executionLock in ownerLocks)
-                {
-                    reservationKeys.Add(executionLock.Key);
-                }
+                reservationKeys.UnionWith(ownerLocks.Select(executionLock => executionLock.Key));
             }
             else if (reservationKeys.Count > 0)
             {
@@ -420,29 +383,12 @@ public sealed class ExecutionPlanScheduler
     }
 
     /// <summary>
-    /// Returns the ancestor-to-descendant task chain whose lock declarations can reserve the supplied executable body.
-    /// The executable task itself is included so body locks and container reservations use one admission path.
+    /// Resolves the execution locks that one task scope declares.
     /// </summary>
-    private static IReadOnlyList<ExecutionTask> GetExecutionLockOwners(ExecutionTask executingTask)
+    private IReadOnlyList<ExecutionLock> ResolveExecutionScopeLocks(ExecutionTask task)
     {
-        List<ExecutionTask> owners = new();
-        for (ExecutionTask? currentTask = executingTask; currentTask != null; currentTask = currentTask.Parent)
-        {
-            owners.Add(currentTask);
-        }
-
-        owners.Reverse();
-        return owners;
-    }
-
-    /// <summary>
-    /// Returns the owner ancestry in root-to-owner order so the global lock table can identify descendant claimants.
-    /// </summary>
-    private static IReadOnlyList<ExecutionTaskId> GetOwnerAncestry(ExecutionTask owner)
-    {
-        return GetExecutionLockOwners(owner)
-            .Select(task => task.Id)
-            .ToList();
+        ExecutionTaskRuntimeServices runtime = new(_session, this);
+        return task.GetExecutionScopeLocks(new ExecutionParameterContext(task.Id, task.Title, CreateTaskLogger(task.Id), _executionCancellationToken, task.Operation, runtime));
     }
 
     /// <summary>
@@ -459,86 +405,44 @@ public sealed class ExecutionPlanScheduler
     }
 
     /// <summary>
-    /// Returns whether a body status makes declared locks block outsiders while allowing descendant active claims.
-    /// </summary>
-    private static bool HasReservationBehavior(ExecutionTaskBodyStatus bodyStatus)
-    {
-        return bodyStatus is ExecutionTaskBodyStatus.None or ExecutionTaskBodyStatus.WaitingForChild;
-    }
-
-    /// <summary>
     /// Formats the lock behavior that follows from a task body status for concise task logs.
     /// </summary>
     private static string DescribeLockBehavior(ExecutionTaskBodyStatus bodyStatus)
     {
-        return HasReservationBehavior(bodyStatus) ? "execution lock reservation(s)" : "active execution lock(s)";
+        return ExecutionLocks.HasReservationBehavior(bodyStatus) ? "execution lock reservation(s)" : "active execution lock(s)";
     }
 
     /// <summary>
-    /// Validates inserted child work before the owning task enters its task-owned child-wait lifecycle.
+    /// Validates inserted child work before the owning task enters its task-owned child-wait lifecycle. The declared
+    /// reservation set of a running parent must cover every lock key that the inserted tasks may need.
     /// </summary>
     internal void ValidateInsertedChildLockClosure(ExecutionTaskContext parentContext, ChildTaskMergeResult mergeResult)
     {
-        if (parentContext == null)
-        {
-            throw new ArgumentNullException(nameof(parentContext));
-        }
-
-        if (mergeResult == null)
-        {
-            throw new ArgumentNullException(nameof(mergeResult));
-        }
-
-        IReadOnlyList<string> childLockClosure = ResolveChildLockClosure(mergeResult.Descendants);
-        ValidateChildWaitLockClosure(parentContext.TaskId, childLockClosure);
-    }
-
-    /// <summary>
-    /// Resolves every lock key that inserted child tasks may need before any of those tasks can enter lock wait.
-    /// </summary>
-    private IReadOnlyList<string> ResolveChildLockClosure(IReadOnlyList<ExecutionTask> insertedTasks)
-    {
-        ExecutionTaskRuntimeServices runtime = new(_session, this, CreateTaskLogger);
-        HashSet<string> closureKeys = new(StringComparer.Ordinal);
-        foreach (ExecutionTask task in insertedTasks)
-        {
-            ExecutionParameterContext parameterContext = new(task.Id, task.Title, CreateTaskLogger(task.Id), _executionCancellationToken, task.Operation, runtime);
-            foreach (ExecutionLock executionLock in task.GetExecutionScopeLocks(parameterContext))
-            {
-                closureKeys.Add(executionLock.Key);
-            }
-        }
-
-        return closureKeys.OrderBy(key => key, StringComparer.Ordinal).ToList();
-    }
-
-    /// <summary>
-    /// Verifies that a running parent's declared reservation set covers the inserted child lock closure.
-    /// </summary>
-    private void ValidateChildWaitLockClosure(ExecutionTaskId parentTaskId, IReadOnlyList<string> childLockClosure)
-    {
-        ExecutionTask parentTask = _session.GetTask(parentTaskId);
-        if (!parentTask.HasAuthoredBody)
+        ArgumentNullException.ThrowIfNull(parentContext);
+        ArgumentNullException.ThrowIfNull(mergeResult);
+        // Resolve every child declaration first so a broken one fails here, before any inserted task can enter lock wait.
+        List<string> childLockClosure = mergeResult.Descendants
+            .SelectMany(task => ResolveExecutionScopeLocks(task))
+            .Select(executionLock => executionLock.Key)
+            .ToList();
+        ExecutionTask parentTask = _session.GetTask(parentContext.TaskId);
+        if (!parentTask.HasAuthoredBody
+            || !_activeExecutionLockScopes.TryGetValue(parentTask.Id, out ActiveExecutionLockScope? parentScope)
+            || parentScope.Keys.Count == 0)
         {
             return;
         }
 
-        if (_activeExecutionLockScopes.TryGetValue(parentTaskId, out ActiveExecutionLockScope? parentScope) && parentScope.Keys.Count > 0)
+        HashSet<string> coveredKeys = new(parentScope.Keys, StringComparer.Ordinal);
+        foreach (ExecutionTask ancestor in parentTask.SelfAndAncestors().Skip(1))
         {
-            HashSet<string> coveredKeys = new(parentScope.Keys, StringComparer.Ordinal);
-            for (ExecutionTask? ancestor = parentTask.Parent; ancestor != null; ancestor = ancestor.Parent)
+            if (_activeExecutionLockScopes.TryGetValue(ancestor.Id, out ActiveExecutionLockScope? ancestorScope) && ExecutionLocks.HasReservationBehavior(ancestor.BodyStatus))
             {
-                if (_activeExecutionLockScopes.TryGetValue(ancestor.Id, out ActiveExecutionLockScope? ancestorScope) && HasReservationBehavior(ancestor.BodyStatus))
-                {
-                    foreach (string key in ancestorScope.Keys)
-                    {
-                        coveredKeys.Add(key);
-                    }
-                }
+                coveredKeys.UnionWith(ancestorScope.Keys);
             }
-
-            EnsureLockClosureCovered(childLockClosure, coveredKeys);
         }
+
+        EnsureLockClosureCovered(childLockClosure, coveredKeys);
     }
 
     /// <summary>
@@ -581,7 +485,7 @@ public sealed class ExecutionPlanScheduler
         }
 
         _activeExecutionLockScopes.Remove(taskId);
-        ExecutionLocks.ReleaseHandle(activeScope.Handle);
+        activeScope.Handle.Dispose();
     }
 
     /// <summary>
@@ -592,7 +496,7 @@ public sealed class ExecutionPlanScheduler
     {
         foreach (ActiveExecutionLockScope activeScope in _activeExecutionLockScopes.Values.ToList())
         {
-            ExecutionLocks.ReleaseHandle(activeScope.Handle);
+            activeScope.Handle.Dispose();
         }
 
         _activeExecutionLockScopes.Clear();
@@ -611,10 +515,10 @@ public sealed class ExecutionPlanScheduler
             .SetTag("running.count", _session.Tasks.Count(task => task.HasActiveExecution))
             .SetTag("queued.count", _session.Tasks.Count(task => task.State == ExecutionTaskState.Queued))
             .SetTag("lock_wait.count", _session.Tasks.Count(task => task.State == ExecutionTaskState.AwaitingLock));
-        if (_lastCompletedTaskId != null)
+        if (_lastCompletion is { } completionBeforePass)
         {
-            readyActivity.SetTag("completed.task.id", _lastCompletedTaskId.Value.Value)
-                .SetTag("completion_to_ready_ms", _lastCompletionHandledAtUtc == DateTime.MinValue ? "0" : (DateTime.UtcNow - _lastCompletionHandledAtUtc).TotalMilliseconds.ToString("0"));
+            readyActivity.SetTag("completed.task.id", completionBeforePass.TaskId.Value)
+                .SetTag("completion_to_ready_ms", (DateTime.UtcNow - completionBeforePass.HandledAtUtc).TotalMilliseconds.ToString("0"));
         }
 
         while (true)
@@ -642,10 +546,10 @@ public sealed class ExecutionPlanScheduler
                 using PerformanceActivityScope startActivity = PerformanceTelemetry.StartActivity("ExecutionPlanScheduler.StartTask")
                     .SetTag("task.id", task.Id.Value)
                     .SetTag("task.title", task.Title);
-                if (_lastCompletedTaskId != null)
+                if (_lastCompletion is { } completionBeforeStart)
                 {
-                    startActivity.SetTag("previous.task.id", _lastCompletedTaskId.Value.Value)
-                        .SetTag("completion_to_start_ms", _lastCompletionHandledAtUtc == DateTime.MinValue ? "0" : (DateTime.UtcNow - _lastCompletionHandledAtUtc).TotalMilliseconds.ToString("0"));
+                    startActivity.SetTag("previous.task.id", completionBeforeStart.TaskId.Value)
+                        .SetTag("completion_to_start_ms", (DateTime.UtcNow - completionBeforeStart.HandledAtUtc).TotalMilliseconds.ToString("0"));
                 }
 
                 if (task.Outcome != null)
@@ -730,31 +634,14 @@ public sealed class ExecutionPlanScheduler
     /// </summary>
     private IReadOnlyList<ExecutionTask> OrderReadyTasksByDownstreamWork(IReadOnlyList<ExecutionTask> readyTasks)
     {
-        if (readyTasks == null)
-        {
-            throw new ArgumentNullException(nameof(readyTasks));
-        }
-
+        ArgumentNullException.ThrowIfNull(readyTasks);
+        /* Ready-branch ordering and lock admission use the same scorer so wait/grant policy stays consistent. The sort is
+           stable, so it needs no explicit tie-breaker. */
         return readyTasks
-            .Select((task, index) =>
-            {
-                ExecutionTask? nextStartTask = task.TryGetNextStartableTask();
-                if (nextStartTask == null || nextStartTask.HasActiveExecution)
-                {
-                    return null;
-                }
-
-                // Ready-branch ordering and lock admission use the same scorer so wait/grant policy stays consistent.
-                return new OrderedReadyTask(
-                    task,
-                    index,
-                    _downstreamWorkScorer.Evaluate(nextStartTask).Count);
-            })
-            .Where(item => item != null)
-            .GroupBy(item => item!.Task.Id)
-            .Select(group => group.OrderBy(item => item!.OriginalIndex).First()!)
-            .OrderByDescending(item => item.DownstreamWorkCount)
-            .ThenBy(item => item.OriginalIndex)
+            .DistinctBy(task => task.Id)
+            .Select(task => (Task: task, NextStartTask: task.TryGetNextStartableTask()))
+            .Where(item => item.NextStartTask is { HasActiveExecution: false })
+            .OrderByDescending(item => _downstreamWorkScorer.Evaluate(item.NextStartTask!).Count)
             .Select(item => item.Task)
             .ToList();
     }
@@ -785,28 +672,18 @@ public sealed class ExecutionPlanScheduler
     }
 
     /// <summary>
-    /// Carries one not-yet-acquired task-scope lock declaration together with the task that owns the eventual release.
-    /// </summary>
-    private sealed record PendingExecutionLockScope(ExecutionTask Owner, IReadOnlyList<ExecutionLock> Locks, ExecutionTaskBodyStatus BodyStatusOnGrant);
-
-    /// <summary>
     /// Tracks one granted task-scope lock so the scheduler can release the exact grant at the owner lifecycle boundary.
     /// </summary>
-    private sealed record ActiveExecutionLockScope(IReadOnlyList<string> Keys, IAsyncDisposable Handle);
+    private sealed record ActiveExecutionLockScope(IReadOnlyList<string> Keys, IDisposable Handle);
 
-    private sealed record OrderedReadyTask(
-        ExecutionTask Task,
-        int OriginalIndex,
-        int DownstreamWorkCount);
-
-    private sealed class LoggedExecutionLockHandle(IAsyncDisposable inner, ILogger logger, string summary, string modeName) : IAsyncDisposable
+    private sealed class LoggedExecutionLockHandle(IDisposable inner, ILogger logger, string summary, string modeName) : IDisposable
     {
         /// <summary>
         /// Releases the global execution-lock grant and records the matching release event in the owning task log.
         /// </summary>
-        public async ValueTask DisposeAsync()
+        public void Dispose()
         {
-            await inner.DisposeAsync().ConfigureAwait(false);
+            inner.Dispose();
             logger.LogInformation("Released {ExecutionLockMode}: {ExecutionLocks}", modeName, summary);
         }
     }
@@ -836,8 +713,7 @@ public sealed class ExecutionPlanScheduler
         catch (OperationCanceledException)
         {
             ApplyCancelledTaskCompletion(completedTaskId);
-            _lastCompletedTaskId = completedTaskId;
-            _lastCompletionHandledAtUtc = DateTime.UtcNow;
+            _lastCompletion = (completedTaskId, DateTime.UtcNow);
             return;
         }
         catch (Exception ex)
@@ -846,14 +722,12 @@ public sealed class ExecutionPlanScheduler
                 .SetTag("exception.type", ex.GetBaseException().GetType().FullName ?? ex.GetBaseException().GetType().Name)
                 .SetTag("exception.message", ex.GetBaseException().Message);
             ApplyTaskCompletionFailure(completedTaskId, ex);
-            _lastCompletedTaskId = completedTaskId;
-            _lastCompletionHandledAtUtc = DateTime.UtcNow;
+            _lastCompletion = (completedTaskId, DateTime.UtcNow);
             return;
         }
 
         ApplyTaskCompletionResult(completedTaskId, result);
-        _lastCompletedTaskId = completedTaskId;
-        _lastCompletionHandledAtUtc = DateTime.UtcNow;
+        _lastCompletion = (completedTaskId, DateTime.UtcNow);
     }
 
     /// <summary>
@@ -954,32 +828,14 @@ public sealed class ExecutionPlanScheduler
 
     /// <summary>
     /// Records the most authoritative scheduler-wide stop reason seen so later token-driven shutdown paths map running
-    /// work to the correct user-facing outcome.
-    /// </summary>
-    private void SetStopReason(SchedulerStopReason stopReason)
-    {
-        if (stopReason == SchedulerStopReason.None || _stopReason == stopReason)
-        {
-            return;
-        }
-
-        if (_stopReason == SchedulerStopReason.UserCancelled)
-        {
-            return;
-        }
-
-        _stopReason = stopReason;
-    }
-
-    /// <summary>
-    /// Records the effective scheduler stop reason and mirrors user-triggered cancellation into the final session result.
+    /// work to the correct user-facing outcome. User cancellation is never replaced, so the final session result also
+    /// reads it from here.
     /// </summary>
     private void ApplyStopReason(SchedulerStopReason stopReason)
     {
-        SetStopReason(stopReason);
-        if (_stopReason == SchedulerStopReason.UserCancelled)
+        if (stopReason != SchedulerStopReason.None && _stopReason != SchedulerStopReason.UserCancelled)
         {
-            _encounteredCancellation = true;
+            _stopReason = stopReason;
         }
     }
 
@@ -1139,7 +995,7 @@ public sealed class ExecutionPlanScheduler
     /// </summary>
     private OperationResult BuildSessionResult()
     {
-        return BuildResultFromTasks(_session.Tasks.ToList(), encounteredFailure: _encounteredFailure, encounteredCancellation: _encounteredCancellation);
+        return BuildResultFromTasks(_session.Tasks.ToList(), encounteredFailure: _encounteredFailure, encounteredCancellation: _stopReason == SchedulerStopReason.UserCancelled);
     }
 
     /// <summary>
@@ -1268,23 +1124,5 @@ public sealed class ExecutionPlanScheduler
     private void SetState(ExecutionTaskId taskId, ExecutionTaskState state)
     {
         _session.SetTaskState(taskId, state);
-    }
-
-    /// <summary>
-    /// Compares task objects by reference so completed worker tasks can be mapped back to task ids.
-    /// </summary>
-    private sealed class TaskComparer : IEqualityComparer<Task<OperationResult>>
-    {
-        public static TaskComparer Instance { get; } = new();
-
-        public bool Equals(Task<OperationResult>? x, Task<OperationResult>? y)
-        {
-            return ReferenceEquals(x, y);
-        }
-
-        public int GetHashCode(Task<OperationResult> obj)
-        {
-            return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
-        }
     }
 }

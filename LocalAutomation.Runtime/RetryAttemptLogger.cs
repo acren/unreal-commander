@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LocalAutomation.Runtime;
 
@@ -68,28 +69,10 @@ internal sealed class RetryAttemptLogger : ILogger
     }
 
     /// <summary>
-    /// Opens a matching scope on the wrapped task logger.
+    /// Opens a matching scope on the wrapped task logger, or a no-op scope when that logger does not create one.
     /// </summary>
     public IDisposable BeginScope<TState>(TState state) where TState : notnull
     {
-        return _innerLogger.BeginScope(state) ?? NullScope.Instance;
-    }
-
-    /// <summary>
-    /// Provides the no-op scope object used when the wrapped logger does not create a scope.
-    /// </summary>
-    private sealed class NullScope : IDisposable
-    {
-        /// <summary>
-        /// Gets the shared no-op scope instance.
-        /// </summary>
-        public static NullScope Instance { get; } = new();
-
-        /// <summary>
-        /// Disposes the no-op scope.
-        /// </summary>
-        public void Dispose()
-        {
-        }
+        return _innerLogger.BeginScope(state) ?? NullLogger.Instance.BeginScope(state);
     }
 }

@@ -26,184 +26,102 @@ internal sealed class DownstreamWorkScorer
     /// </summary>
     internal DownstreamWorkScore Evaluate(ExecutionTask task)
     {
-        if (task == null)
-        {
-            throw new ArgumentNullException(nameof(task));
-        }
-
-        HashSet<ExecutionTaskId> countedTaskIds = CollectDownstreamWorkTaskIds(task);
+        ArgumentNullException.ThrowIfNull(task);
+        HashSet<ExecutionTaskId> countedTaskIds = new Evaluation(_session, task).CollectDownstreamWorkTaskIds();
         return new DownstreamWorkScore(countedTaskIds.Count, countedTaskIds);
     }
 
     /// <summary>
-    /// Collects the exact unfinished downstream tasks that contribute to the scheduler's downstream-work score.
+    /// Holds the walk state while one contender task is scored.
     /// </summary>
-    private HashSet<ExecutionTaskId> CollectDownstreamWorkTaskIds(ExecutionTask task)
+    private sealed class Evaluation(ExecutionSession session, ExecutionTask contenderTask)
     {
         // Counted tasks are the finished scoring result exposed to the scheduler and diagnostics.
-        HashSet<ExecutionTaskId> countedTaskIds = new();
+        private readonly HashSet<ExecutionTaskId> _countedTaskIds = new();
         // Controlled branch tasks are the contender path and promoted scopes whose remaining subtree belongs to that path.
-        HashSet<ExecutionTaskId> controlledBranchTaskIds = new() { task.Id };
-        // Queued task ids keep the reverse dependency walk stable and one-pass even when multiple paths converge.
-        HashSet<ExecutionTaskId> queuedTaskIds = new();
+        private readonly HashSet<ExecutionTaskId> _controlledBranchTaskIds = new() { contenderTask.Id };
         // Expanded subtree roots prevent rescanning the same proven downstream subtree under multiple promoted scopes.
-        HashSet<ExecutionTaskId> expandedSubtreeRootTaskIds = new();
-        CollectDownstreamDependentTasks(task, countedTaskIds, controlledBranchTaskIds, queuedTaskIds, expandedSubtreeRootTaskIds);
-        return countedTaskIds;
-    }
-
-    /// <summary>
-    /// Returns whether every remaining non-terminal task beneath the supplied ancestor is already on the contender path
-    /// or already proven downstream of it.
-    /// </summary>
-    private static bool IsAncestorSubtreeControlledByBranch(
-        ExecutionTask ancestorTask,
-        HashSet<ExecutionTaskId> controlledBranchTaskIds,
-        HashSet<ExecutionTaskId> countedTaskIds)
-    {
-        // The breadth-first walk checks the ancestor's current live subtree, not authored structure from an earlier phase.
-        Queue<ExecutionTask> pendingTasks = new(ancestorTask.Children.Where(child => child.State != ExecutionTaskState.Completed));
-        while (pendingTasks.Count > 0)
-        {
-            ExecutionTask currentTask = pendingTasks.Dequeue();
-            if (!controlledBranchTaskIds.Contains(currentTask.Id) && !countedTaskIds.Contains(currentTask.Id))
-            {
-                return false;
-            }
-
-            foreach (ExecutionTask childTask in currentTask.Children.Where(child => child.State != ExecutionTaskState.Completed))
-            {
-                pendingTasks.Enqueue(childTask);
-            }
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// Walks unfinished dependency edges outward from the concrete next-running task and accumulates every transitively
-    /// downstream task into the provided counted set.
-    /// </summary>
-    private void CollectDownstreamDependentTasks(
-        ExecutionTask task,
-        HashSet<ExecutionTaskId> countedTaskIds,
-        HashSet<ExecutionTaskId> controlledBranchTaskIds,
-        HashSet<ExecutionTaskId> queuedTaskIds,
-        HashSet<ExecutionTaskId> expandedSubtreeRootTaskIds)
-    {
+        private readonly HashSet<ExecutionTaskId> _expandedSubtreeRootTaskIds = new();
         // Pending task ids drive the reverse dependency walk from one proven downstream prerequisite to the next.
-        Queue<ExecutionTaskId> pendingTaskIds = new();
-        EnqueueTaskForDependencyTraversal(task.Id, queuedTaskIds, pendingTaskIds);
-        PromoteControlledAncestorScopes(task, countedTaskIds, controlledBranchTaskIds, queuedTaskIds, pendingTaskIds, expandedSubtreeRootTaskIds);
+        private readonly Queue<ExecutionTaskId> _pendingTaskIds = new(new[] { contenderTask.Id });
 
-        while (pendingTaskIds.Count > 0)
+        /// <summary>
+        /// Walks unfinished dependency edges outward from the contender task and collects the exact unfinished tasks that
+        /// are transitively downstream of it.
+        /// </summary>
+        internal HashSet<ExecutionTaskId> CollectDownstreamWorkTaskIds()
         {
-            ExecutionTaskId currentTaskId = pendingTaskIds.Dequeue();
-            foreach (ExecutionTask dependentTask in _session.Tasks.Where(candidate => candidate.Outcome == null && candidate.Dependencies.Contains(currentTaskId)))
+            PromoteControlledAncestorScopes(contenderTask);
+            while (_pendingTaskIds.TryDequeue(out ExecutionTaskId currentTaskId))
             {
-                PromoteControlledTaskAndAncestorScopes(
-                    dependentTask,
-                    countedTaskIds,
-                    controlledBranchTaskIds,
-                    queuedTaskIds,
-                    pendingTaskIds,
-                    expandedSubtreeRootTaskIds);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Adds one discovered downstream task to the counted set, queues it for further dependency traversal, and then lifts
-    /// that branch through any ancestor scopes whose remaining non-terminal subtree is already controlled by the same
-    /// contender branch.
-    /// </summary>
-    private static void PromoteControlledTaskAndAncestorScopes(
-        ExecutionTask task,
-        HashSet<ExecutionTaskId> countedTaskIds,
-        HashSet<ExecutionTaskId> controlledBranchTaskIds,
-        HashSet<ExecutionTaskId> queuedTaskIds,
-        Queue<ExecutionTaskId> pendingTaskIds,
-        HashSet<ExecutionTaskId> expandedSubtreeRootTaskIds)
-    {
-        controlledBranchTaskIds.Add(task.Id);
-        if (countedTaskIds.Add(task.Id))
-        {
-            EnqueueTaskForDependencyTraversal(task.Id, queuedTaskIds, pendingTaskIds);
-        }
-
-        EnqueueDownstreamDescendants(task, countedTaskIds, queuedTaskIds, pendingTaskIds, expandedSubtreeRootTaskIds);
-        PromoteControlledAncestorScopes(task, countedTaskIds, controlledBranchTaskIds, queuedTaskIds, pendingTaskIds, expandedSubtreeRootTaskIds);
-    }
-
-    /// <summary>
-    /// Promotes ancestor scopes only while the contender branch already owns every remaining non-terminal task beneath
-    /// that ancestor.
-    /// </summary>
-    private static void PromoteControlledAncestorScopes(
-        ExecutionTask task,
-        HashSet<ExecutionTaskId> countedTaskIds,
-        HashSet<ExecutionTaskId> controlledBranchTaskIds,
-        HashSet<ExecutionTaskId> queuedTaskIds,
-        Queue<ExecutionTaskId> pendingTaskIds,
-        HashSet<ExecutionTaskId> expandedSubtreeRootTaskIds)
-    {
-        for (ExecutionTask? currentTask = task.Parent;
-             currentTask != null && IsAncestorSubtreeControlledByBranch(currentTask, controlledBranchTaskIds, countedTaskIds);
-             currentTask = currentTask.Parent)
-        {
-            controlledBranchTaskIds.Add(currentTask.Id);
-            if (countedTaskIds.Add(currentTask.Id))
-            {
-                EnqueueTaskForDependencyTraversal(currentTask.Id, queuedTaskIds, pendingTaskIds);
+                foreach (ExecutionTask dependentTask in session.Tasks.Where(candidate => candidate.Outcome == null && candidate.Dependencies.Contains(currentTaskId)))
+                {
+                    PromoteControlledTask(dependentTask);
+                    PromoteControlledAncestorScopes(dependentTask);
+                }
             }
 
-            EnqueueDownstreamDescendants(currentTask, countedTaskIds, queuedTaskIds, pendingTaskIds, expandedSubtreeRootTaskIds);
-        }
-    }
-
-    /// <summary>
-    /// Queues one proven downstream task id only once for explicit dependent traversal.
-    /// </summary>
-    private static void EnqueueTaskForDependencyTraversal(
-        ExecutionTaskId taskId,
-        HashSet<ExecutionTaskId> queuedTaskIds,
-        Queue<ExecutionTaskId> pendingTaskIds)
-    {
-        if (queuedTaskIds.Add(taskId))
-        {
-            pendingTaskIds.Enqueue(taskId);
-        }
-    }
-
-    /// <summary>
-    /// Adds unfinished descendants only for a task or scope that is already proven downstream.
-    /// </summary>
-    private static void EnqueueDownstreamDescendants(
-        ExecutionTask task,
-        HashSet<ExecutionTaskId> countedTaskIds,
-        HashSet<ExecutionTaskId> queuedTaskIds,
-        Queue<ExecutionTaskId> pendingTaskIds,
-        HashSet<ExecutionTaskId> expandedSubtreeRootTaskIds)
-    {
-        if (!expandedSubtreeRootTaskIds.Add(task.Id))
-        {
-            return;
+            return _countedTaskIds;
         }
 
-        // The descendant expansion counts whole proven downstream scopes without inflating unrelated sibling scopes.
-        Queue<ExecutionTask> pendingDescendants = new(task.Children.Where(child => child.Outcome == null));
-        while (pendingDescendants.Count > 0)
+        /// <summary>
+        /// Promotes ancestor scopes only while the contender branch already owns every remaining non-terminal task beneath
+        /// that ancestor.
+        /// </summary>
+        private void PromoteControlledAncestorScopes(ExecutionTask task)
         {
-            ExecutionTask descendantTask = pendingDescendants.Dequeue();
-            expandedSubtreeRootTaskIds.Add(descendantTask.Id);
-            if (countedTaskIds.Add(descendantTask.Id))
+            for (ExecutionTask? ancestorTask = task.Parent; ancestorTask != null && IsSubtreeControlledByBranch(ancestorTask); ancestorTask = ancestorTask.Parent)
             {
-                EnqueueTaskForDependencyTraversal(descendantTask.Id, queuedTaskIds, pendingTaskIds);
+                PromoteControlledTask(ancestorTask);
+            }
+        }
+
+        /// <summary>
+        /// Returns whether every remaining non-terminal task beneath the supplied task is already on the contender path or
+        /// already proven downstream of it. The check reads the current live subtree, not authored structure from an
+        /// earlier phase.
+        /// </summary>
+        private bool IsSubtreeControlledByBranch(ExecutionTask task)
+        {
+            return task.Children
+                .Where(child => child.State != ExecutionTaskState.Completed)
+                .All(child => (_controlledBranchTaskIds.Contains(child.Id) || _countedTaskIds.Contains(child.Id)) && IsSubtreeControlledByBranch(child));
+        }
+
+        /// <summary>
+        /// Counts one task or scope that is proven downstream, together with its unfinished descendants.
+        /// </summary>
+        private void PromoteControlledTask(ExecutionTask task)
+        {
+            _controlledBranchTaskIds.Add(task.Id);
+            CountDownstreamTask(task.Id);
+            if (!_expandedSubtreeRootTaskIds.Add(task.Id))
+            {
+                return;
             }
 
-            foreach (ExecutionTask childTask in descendantTask.Children.Where(child => child.Outcome == null))
+            // The descendant expansion counts whole proven downstream scopes without inflating unrelated sibling scopes.
+            Queue<ExecutionTask> pendingDescendants = new(task.Children.Where(child => child.Outcome == null));
+            while (pendingDescendants.TryDequeue(out ExecutionTask? descendantTask))
             {
-                pendingDescendants.Enqueue(childTask);
+                _expandedSubtreeRootTaskIds.Add(descendantTask.Id);
+                CountDownstreamTask(descendantTask.Id);
+                foreach (ExecutionTask childTask in descendantTask.Children.Where(child => child.Outcome == null))
+                {
+                    pendingDescendants.Enqueue(childTask);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Counts one proven downstream task and queues it for dependent traversal. Each id is queued only once, even when
+        /// multiple paths converge, and the contender id is already queued from the start.
+        /// </summary>
+        private void CountDownstreamTask(ExecutionTaskId taskId)
+        {
+            if (_countedTaskIds.Add(taskId) && taskId != contenderTask.Id)
+            {
+                _pendingTaskIds.Enqueue(taskId);
             }
         }
     }

@@ -51,15 +51,8 @@ public sealed class ExecutionSession
     /// </summary>
     public ExecutionSession(ILogStream logStream, ExecutionPlan plan, string? logDirectory = null, Serilog.ILogger? sharedProcessOutputLogger = null)
     {
-        if (logStream == null)
-        {
-            throw new ArgumentNullException(nameof(logStream));
-        }
-
-        if (plan == null)
-        {
-            throw new ArgumentNullException(nameof(plan));
-        }
+        ArgumentNullException.ThrowIfNull(logStream);
+        ArgumentNullException.ThrowIfNull(plan);
 
         Id = ExecutionSessionId.New();
         TempSlot = OutputPaths.AllocateSessionTempSlot();
@@ -231,28 +224,27 @@ public sealed class ExecutionSession
             Directory.Delete(outputPath, recursive: true);
         }
 
-        ILogger eventLogger = CreateAggregatingLogger();
         string? requirementsError = operation.CheckRequirementsSatisfied(operationParameters);
         if (requirementsError != null)
         {
             /* Requirement failures are normal failed results, not exceptions. Log the concrete validation message here so
                parent bodies and the UI can surface the actual reason even when no task body ever starts. */
-            eventLogger.LogError("Operation '{OperationName}' requirements failed: {RequirementsError}", operation.OperationName, requirementsError);
+            _sessionLogger.LogError("Operation '{OperationName}' requirements failed: {RequirementsError}", operation.OperationName, requirementsError);
             CompleteRootTaskIfNeeded(ExecutionTaskOutcome.Failed);
             CompleteExecution();
             return;
         }
 
-        using IDisposable operationTimingScope = eventLogger.BeginSection(operation.OperationName);
-        _currentTask = ExecuteOnThread(() => new ExecutionPlanScheduler(eventLogger, this).ExecuteAsync(_cancellationTokenSource.Token));
+        using IDisposable operationTimingScope = _sessionLogger.BeginSection(operation.OperationName);
+        _currentTask = ExecuteOnThread(() => new ExecutionPlanScheduler(_sessionLogger, this).ExecuteAsync(_cancellationTokenSource.Token));
         try
         {
             OperationResult result = await _currentTask.ConfigureAwait(false);
             using PerformanceActivityScope finalizeActivity = PerformanceTelemetry.StartActivity("ExecutionSession.Run.FinalizeOutcome")
                 .SetTag("operation.name", operation.OperationName)
                 .SetTag("incoming.result", result.Outcome.ToString());
-            OperationResult finalizedResult = FinalizeOutcome(result, eventLogger);
-            CompleteRootTaskIfNeeded(finalizedResult.Outcome);
+            LogOutcomeSummary(result.Outcome);
+            CompleteRootTaskIfNeeded(result.Outcome);
         }
         catch (OperationCanceledException)
         {
@@ -280,7 +272,7 @@ public sealed class ExecutionSession
     /// <summary>
     /// Gets the single root task that represents the overall task graph for this session.
     /// </summary>
-    public ExecutionTask RootTask => WithGraphReadLock(() => _rootTask ?? throw new InvalidOperationException("Session has no root task."));
+    public ExecutionTask RootTask => WithGraphReadLock(GetRootTaskCore);
 
     public IReadOnlyList<ExecutionTaskId> GetTaskSubtreeIds(ExecutionTaskId taskId)
     {
@@ -296,57 +288,21 @@ public sealed class ExecutionSession
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionSession.GetTaskMetrics")
             .SetTag("task.id", taskId?.Value ?? string.Empty);
 
-        if (taskId == null)
-        {
-            return WithGraphReadLock(() =>
-            {
-                ExecutionTaskMetrics rootMetrics = (_rootTask ?? throw new InvalidOperationException("Session has no root task."))
-                    .GetMetrics(now);
-                activity.SetTag("scope", "session")
-                    .SetTag("warning.count", rootMetrics.WarningCount)
-                    .SetTag("error.count", rootMetrics.ErrorCount);
-                return new ExecutionTaskMetrics(GetSessionDuration(now), rootMetrics.WarningCount, rootMetrics.ErrorCount);
-            });
-        }
-
         return WithGraphReadLock(() =>
         {
-            ExecutionTask task = GetTaskCore(taskId.Value);
+            ExecutionTask task = taskId == null ? GetRootTaskCore() : GetTaskCore(taskId.Value);
             ExecutionTaskMetrics metrics = task.GetMetrics(now);
-            activity.SetTag("scope", "subtree")
+            activity.SetTag("scope", taskId == null ? "session" : "subtree")
                 .SetTag("warning.count", metrics.WarningCount)
-                .SetTag("error.count", metrics.ErrorCount)
-                .SetTag("duration.available", metrics.Duration != null);
-            return metrics;
-        });
-    }
-
-    /// <summary>
-    /// Returns the current lifecycle duration for one task from its own start and finish timestamps.
-    /// </summary>
-    public TimeSpan? GetTaskDuration(ExecutionTaskId? taskId, DateTimeOffset? now = null)
-    {
-        using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionSession.GetTaskDuration")
-            .SetTag("task.id", taskId?.Value ?? string.Empty);
-
-        if (taskId == null)
-        {
-            activity.SetTag("scope", "none")
-                .SetTag("duration.available", false);
-            return null;
-        }
-
-        return WithGraphReadLock(() =>
-        {
-            TimeSpan? duration = GetTaskCore(taskId.Value).GetDuration(now);
-            activity.SetTag("scope", "task")
-                .SetTag("duration.available", duration != null);
-            if (duration != null)
+                .SetTag("error.count", metrics.ErrorCount);
+            if (taskId == null)
             {
-                activity.SetTag("duration_ms", duration.Value.TotalMilliseconds.ToString("0.###"));
+                // The session clock also covers work outside the root task lifecycle.
+                return new ExecutionTaskMetrics(GetSessionDuration(now), metrics.WarningCount, metrics.ErrorCount);
             }
 
-            return duration;
+            activity.SetTag("duration.available", metrics.Duration != null);
+            return metrics;
         });
     }
 
@@ -368,9 +324,7 @@ public sealed class ExecutionSession
             .SetTag("error.delta", errorDelta);
         WithGraphWriteLock(() =>
         {
-            ExecutionTask task = taskId == null
-                ? _rootTask ?? throw new InvalidOperationException("Session has no root task.")
-                : GetTaskCore(taskId.Value);
+            ExecutionTask task = taskId == null ? GetRootTaskCore() : GetTaskCore(taskId.Value);
             ApplyTaskLogMetrics(task, warningDelta, errorDelta);
         });
     }
@@ -393,19 +347,11 @@ public sealed class ExecutionSession
             IReadOnlyList<ExecutionTask> tasks = _rootTask.GetAllTasks();
             foreach (ExecutionTask task in tasks)
             {
-                task.ResetSubtreeLogCounts();
+                task.ResetSubtreeMetrics();
             }
 
             activity.SetTag("task.count", tasks.Count);
         });
-    }
-
-    /// <summary>
-    /// Returns the buffered direct log stream for one task when that task exists in the session.
-    /// </summary>
-    public BufferedLogStream? GetTaskLogStream(ExecutionTaskId? taskId)
-    {
-        return Logs.GetTaskLogStream(taskId);
     }
 
     public void SetTaskState(ExecutionTaskId taskId, ExecutionTaskState state)
@@ -418,7 +364,7 @@ public sealed class ExecutionSession
             /* Public state writes update execution state only. Semantic outcome is derived separately so direct
                execution, child aggregation, and failure propagation can share one runtime model without overloading one
                enum with two meanings. */
-            SetTaskStateCore(taskId, state);
+            GetTaskCore(taskId).TransitionState(state);
         });
     }
 
@@ -436,7 +382,7 @@ public sealed class ExecutionSession
                Result=Failed, untouched descendants complete with Result=Skipped, and sibling subtrees that already began
                real work are marked Interrupted while still allowing active descendant work to unwind. */
             ExecutionTask failedTask = GetTaskCore(failedTaskId);
-            CompleteTaskWithOutcomeCore(failedTaskId, ExecutionTaskOutcome.Failed);
+            failedTask.CompleteWithOutcome(ExecutionTaskOutcome.Failed);
             failedTask.SkipUnfinishedDescendants();
 
             ExecutionTask currentAncestor = failedTask;
@@ -454,7 +400,7 @@ public sealed class ExecutionSession
                     child.InterruptSiblingSubtree(failedSiblingRootId);
                 }
 
-                CompleteTaskWithOutcomeCore(currentAncestor.Id, ExecutionTaskOutcome.Failed);
+                currentAncestor.CompleteWithOutcome(ExecutionTaskOutcome.Failed);
                 failedSiblingRootId = currentAncestor.Id;
             }
         });
@@ -475,11 +421,7 @@ public sealed class ExecutionSession
         InsertedExecutionTasks insertedTasks;
         using (PerformanceActivityScope insertActivity = PerformanceTelemetry.StartActivity("ExecutionSession.MergeChildTasks.InsertUnderParent"))
         {
-            ExecutionTask childRoot = childPlan.Tasks.Single(task => task.ParentId == null);
-            ChildOperationRootOverrides? rootOverrides = hideChildRootInGraph
-                ? new ChildOperationRootOverrides(childRoot.Title, childRoot.Description, isHiddenInGraph: true)
-                : null;
-            insertedTasks = ExecutionTaskInsertion.InsertUnderParent(childPlan, parentTaskId, rootOverrides);
+            insertedTasks = ExecutionTaskInsertion.InsertUnderParent(childPlan, parentTaskId, isHiddenInGraph: hideChildRootInGraph);
             insertActivity.SetTag("inserted.task.count", insertedTasks.Tasks.Count)
                 .SetTag("inserted.root.id", insertedTasks.RootTaskId.Value);
         }
@@ -523,25 +465,10 @@ public sealed class ExecutionSession
     /// </summary>
     internal async Task<OperationResult> RunChildOperationAsync(Operation operation, OperationParameters operationParameters, ExecutionTaskContext parentContext, ExecutionPlanScheduler scheduler, bool hideChildOperationRootInGraph = false)
     {
-        if (operation == null)
-        {
-            throw new ArgumentNullException(nameof(operation));
-        }
-
-        if (operationParameters == null)
-        {
-            throw new ArgumentNullException(nameof(operationParameters));
-        }
-
-        if (parentContext == null)
-        {
-            throw new ArgumentNullException(nameof(parentContext));
-        }
-
-        if (scheduler == null)
-        {
-            throw new ArgumentNullException(nameof(scheduler));
-        }
+        ArgumentNullException.ThrowIfNull(operation);
+        ArgumentNullException.ThrowIfNull(operationParameters);
+        ArgumentNullException.ThrowIfNull(parentContext);
+        ArgumentNullException.ThrowIfNull(scheduler);
 
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionSession.RunChildOperation")
             .SetTag("parent.task.id", parentContext.TaskId.Value)
@@ -601,7 +528,7 @@ public sealed class ExecutionSession
                         parentContext.TaskId,
                         mergeResult.RootTask.Title,
                         mergeResult.RootTask.Id,
-                        string.Join(", ", mergeResult.InsertedTaskIds.Select(taskId => taskId.Value)));
+                        string.Join(", ", mergeResult.InsertedTaskIds));
                 }
 
                 parentContext.Logger.LogDebug(
@@ -634,35 +561,18 @@ public sealed class ExecutionSession
     /// <summary>
     /// Blocks until the supplied task ids reach terminal runtime states.
     /// </summary>
-    public Task WaitForTaskCompletionAsync(IReadOnlyCollection<ExecutionTaskId> taskIds, CancellationToken cancellationToken)
+    public async Task WaitForTaskCompletionAsync(IReadOnlyCollection<ExecutionTaskId> taskIds, CancellationToken cancellationToken)
     {
-        if (taskIds == null)
+        ArgumentNullException.ThrowIfNull(taskIds);
+        if (taskIds.All(IsTaskTerminal))
         {
-            throw new ArgumentNullException(nameof(taskIds));
+            return;
         }
 
-        if (taskIds.Count == 0 || taskIds.All(IsTaskTerminal))
-        {
-            return Task.CompletedTask;
-        }
+        TaskCompletionSource completionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        HashSet<ExecutionTaskId> remainingTaskIds = new(taskIds);
 
-        TaskCompletionSource<bool> completionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        HashSet<ExecutionTaskId> remainingTaskIds = new(taskIds.Where(taskId => !IsTaskTerminal(taskId)));
-        CancellationTokenRegistration cancellationRegistration = default;
-
-        void CompleteIfFinished(ExecutionTaskId taskId)
-        {
-            if (!remainingTaskIds.Remove(taskId) || remainingTaskIds.Count > 0)
-            {
-                return;
-            }
-
-            TaskStateChanged -= OnTaskStateChanged;
-            cancellationRegistration.Dispose();
-            completionSource.TrySetResult(true);
-        }
-
-        void OnTaskStateChanged(ExecutionTaskId taskId, ExecutionTaskState state, ExecutionTaskOutcome? __)
+        void OnTaskStateChanged(ExecutionTaskId taskId, ExecutionTaskState state, ExecutionTaskOutcome? _)
         {
             /* Session task-state subscribers can run while the graph write lock is still held, so this callback must not
                perform any additional session graph reads before it acquires its own local completion bookkeeping lock.
@@ -674,35 +584,30 @@ public sealed class ExecutionSession
 
             lock (remainingTaskIds)
             {
-                CompleteIfFinished(taskId);
+                if (remainingTaskIds.Remove(taskId) && remainingTaskIds.Count == 0)
+                {
+                    completionSource.TrySetResult();
+                }
             }
         }
-
-        cancellationRegistration = cancellationToken.Register(() =>
-        {
-            TaskStateChanged -= OnTaskStateChanged;
-            completionSource.TrySetCanceled(cancellationToken);
-        });
 
         TaskStateChanged += OnTaskStateChanged;
-
-        /* Do the post-subscription terminal sweep without holding the local remaining-task lock across session graph
-           reads. Holding that lock while calling `IsTaskTerminal` can deadlock against the completion callback above,
-           which is allowed to run under the graph write lock and then needs this same local lock to remove the task. */
-        foreach (ExecutionTaskId taskId in remainingTaskIds.ToList())
+        try
         {
-            if (!IsTaskTerminal(taskId))
+            /* Do the post-subscription terminal sweep without holding the local remaining-task lock across session graph
+               reads. Holding that lock while calling `IsTaskTerminal` can deadlock against the completion callback above,
+               which is allowed to run under the graph write lock and then needs this same local lock to remove the task. */
+            foreach (ExecutionTaskId taskId in taskIds.Where(IsTaskTerminal))
             {
-                continue;
+                OnTaskStateChanged(taskId, ExecutionTaskState.Completed, null);
             }
 
-            lock (remainingTaskIds)
-            {
-                CompleteIfFinished(taskId);
-            }
+            await completionSource.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-
-        return completionSource.Task;
+        finally
+        {
+            TaskStateChanged -= OnTaskStateChanged;
+        }
     }
 
     public Task CancelAsync()
@@ -752,11 +657,7 @@ public sealed class ExecutionSession
     /// </summary>
     private static bool IsTaskInProgressForForcedTerminalization(ExecutionTask task, Func<ExecutionTaskId, bool>? isTaskTrackedAsRunning = null)
     {
-        if (task == null)
-        {
-            throw new ArgumentNullException(nameof(task));
-        }
-
+        ArgumentNullException.ThrowIfNull(task);
         return task.IsInProgress
             || task.HasActiveExecution
             || (isTaskTrackedAsRunning?.Invoke(task.Id) ?? false);
@@ -771,10 +672,7 @@ public sealed class ExecutionSession
         bool userCancelled,
         bool preserveRunningTerminalOutcomes)
     {
-        if (isTaskTrackedAsRunning == null)
-        {
-            throw new ArgumentNullException(nameof(isTaskTrackedAsRunning));
-        }
+        ArgumentNullException.ThrowIfNull(isTaskTrackedAsRunning);
 
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionSession.CancelOutstandingSchedulableTasks")
             .SetTag("user.cancelled", userCancelled)
@@ -803,13 +701,7 @@ public sealed class ExecutionSession
                 ExecutionTaskOutcome nextOutcome = taskIsInProgress
                     ? userCancelled ? ExecutionTaskOutcome.Cancelled : ExecutionTaskOutcome.Interrupted
                     : ExecutionTaskOutcome.Skipped;
-                if (preserveRunningTerminalOutcomes && taskIsInProgress)
-                {
-                    CompleteTaskLifecycleCore(task.Id, nextOutcome);
-                    continue;
-                }
-
-                CompleteTaskLifecycleCore(task.Id, nextOutcome);
+                task.CompleteLifecycle(nextOutcome);
             }
         });
     }
@@ -819,38 +711,28 @@ public sealed class ExecutionSession
     /// </summary>
     internal TaskStartResult StartTaskAsync(ExecutionTaskId taskId, Func<ExecutionTaskId, ILogger> createLogger, CancellationToken cancellationToken, ExecutionPlanScheduler scheduler, TaskExecutionRunner runTaskAsync, bool executionLocksAdmitted = false)
     {
-        if (createLogger == null)
-        {
-            throw new ArgumentNullException(nameof(createLogger));
-        }
-
-        if (runTaskAsync == null)
-        {
-            throw new ArgumentNullException(nameof(runTaskAsync));
-        }
+        ArgumentNullException.ThrowIfNull(createLogger);
+        ArgumentNullException.ThrowIfNull(runTaskAsync);
 
         // Direct session-start callers may only bypass the scheduler's lock coordinator for genuinely lock-free work.
         ExecutionTask task = GetTask(taskId);
         ExecutionTask startedTask = task.ResolveTaskToStart();
-        ExecutionTaskRuntimeServices runtime = new(this, scheduler, createLogger);
-        if (!executionLocksAdmitted && GetRequiredExecutionLockScopesForStart(startedTask).Any(scope => scope.GetExecutionScopeLocks(new ExecutionParameterContext(scope.Id, scope.Title, createLogger(scope.Id), cancellationToken, scope.Operation, runtime)).Count > 0))
+        ExecutionTaskRuntimeServices runtime = new(this, scheduler);
+        /* Check the whole ancestor chain, as the scheduler does, so that test-only direct starts cannot bypass the locks of
+           parent containers. */
+        if (!executionLocksAdmitted && startedTask.SelfAndAncestors().Reverse().Any(scope => scope.GetExecutionScopeLocks(new ExecutionParameterContext(scope.Id, scope.Title, createLogger(scope.Id), cancellationToken, scope.Operation, runtime)).Count > 0))
         {
             throw new InvalidOperationException($"Task '{startedTask.Id}' cannot start without scheduler-managed execution-lock admission.");
         }
 
-        ExecutionTaskContext context = ExecutionTaskContext.CreateForRuntimeTask(task, createLogger(task.Id), cancellationToken, runtime);
-        ExecutionTask visibleStartedTask = task;
-        ExecutionTaskContext startedContext = startedTask.Id == task.Id ? context : context.CreateForTask(startedTask);
+        ExecutionTaskContext startedContext = ExecutionTaskContext.CreateForRuntimeTask(startedTask, createLogger(startedTask.Id), cancellationToken, runtime);
 
         /* The scheduler only calls this method after the task's declared execution locks are already granted. Entering
            Running here therefore means the task body is eligible to execute immediately, not merely queued for locks. */
-        startedContext.GetRequiredRuntime().SetTaskState(visibleStartedTask.Id, ExecutionTaskState.Running);
+        SetTaskState(task.Id, ExecutionTaskState.Running);
 
         Func<Task<OperationResult>> executeAsync = CreateStartedTaskBody(startedTask, startedContext);
-        Task<OperationResult> runningTask = runTaskAsync(
-            visibleStartedTask,
-            () => startedTask.RunBodyAsync(executeAsync));
-        return new TaskStartResult(visibleStartedTask, runningTask);
+        return new TaskStartResult(task, runTaskAsync(task, () => startedTask.RunBodyAsync(executeAsync)));
     }
 
     /// <summary>
@@ -872,23 +754,6 @@ public sealed class ExecutionSession
             startedContext.Logger,
             startedContext.CancellationToken,
             attemptLogger => taskBody(startedContext.WithLogger(attemptLogger))).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Returns the ancestor-to-descendant scopes whose lock declarations must be admitted before the supplied task can run.
-    /// This direct-start guard mirrors the scheduler's ownership chain so test-only direct starts cannot bypass parent
-    /// container locks.
-    /// </summary>
-    private static IReadOnlyList<ExecutionTask> GetRequiredExecutionLockScopesForStart(ExecutionTask startedTask)
-    {
-        List<ExecutionTask> scopes = new();
-        for (ExecutionTask? currentTask = startedTask; currentTask != null; currentTask = currentTask.Parent)
-        {
-            scopes.Add(currentTask);
-        }
-
-        scopes.Reverse();
-        return scopes;
     }
 
     /// <summary>
@@ -955,20 +820,12 @@ public sealed class ExecutionSession
     }
 
     /// <summary>
-    /// Returns the number of ancestors above one task so fatal-session cleanup can finalize descendants before their
-    /// containing scopes.
+    /// Returns the tree level of one task, starting at 1 for the root, so forced cleanup can finalize descendants before
+    /// their containing scopes.
     /// </summary>
     private static int GetTaskDepth(ExecutionTask task)
     {
-        int depth = 0;
-        ExecutionTask? currentTask = task.Parent;
-        while (currentTask != null)
-        {
-            depth += 1;
-            currentTask = currentTask.Parent;
-        }
-
-        return depth;
+        return task.SelfAndAncestors().Count();
     }
 
     /// <summary>
@@ -987,32 +844,17 @@ public sealed class ExecutionSession
     /// </summary>
     private static Task<OperationResult> ExecuteOnThread(Func<Task<OperationResult>> executeAsync)
     {
-        TaskCompletionSource<OperationResult> completionSource = new();
-        ThreadPool.QueueUserWorkItem(async _ =>
+        return Task.Run(async () =>
         {
             try
             {
-                completionSource.SetResult(await executeAsync().ConfigureAwait(false));
+                return await executeAsync().ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
-                completionSource.SetResult(OperationResult.Cancelled());
-            }
-            catch (Exception ex)
-            {
-                completionSource.SetException(ex);
+                return OperationResult.Cancelled();
             }
         });
-
-        return completionSource.Task;
-    }
-
-    /// <summary>
-    /// Returns the session logger used during one top-level run so scheduler output enters the unified pipeline.
-    /// </summary>
-    private ILogger CreateAggregatingLogger()
-    {
-        return _sessionLogger;
     }
 
     /// <summary>
@@ -1067,108 +909,55 @@ public sealed class ExecutionSession
     }
 
     /// <summary>
-    /// Applies the historical operation-level warning and error rollup semantics after the scheduler has finished.
+    /// Logs the operation result with its warning and error totals after the scheduler has finished.
     /// </summary>
-    private OperationResult FinalizeOutcome(OperationResult result, ILogger logger)
+    private void LogOutcomeSummary(ExecutionTaskOutcome outcome)
     {
         /* Snapshot the root operation and metrics under the graph read lock, then emit the summary logs only after the
            lock is released. Session logging appends to buffered streams through the graph write path, so logging while a
            read lock is still held can recurse into an illegal write-under-read acquisition. */
-        (Operation operation, int warningCount, int errorCount) snapshot = WithGraphReadLock(() =>
+        (string operationName, int warningCount, int errorCount) = WithGraphReadLock(() =>
         {
-            ExecutionTask rootTask = _rootTask ?? throw new InvalidOperationException("Session has no root task.");
+            ExecutionTask rootTask = GetRootTaskCore();
             ExecutionTaskMetrics metrics = rootTask.GetMetrics();
-            return (rootTask.Operation, metrics.WarningCount, metrics.ErrorCount);
+            return (rootTask.Operation.OperationName, metrics.WarningCount, metrics.ErrorCount);
         });
 
-        return FinalizeOutcome(snapshot.operation, result, logger, _sessionLogger, snapshot.warningCount, snapshot.errorCount);
-    }
+        switch (outcome)
+        {
+            case ExecutionTaskOutcome.Completed:
+                _sessionLogger.LogInformation("Operation '{OperationName}' completed successfully - {ErrorCount} error(s), {WarningCount} warning(s)", operationName, errorCount, warningCount);
+                if (errorCount > 0)
+                {
+                    _sessionLogger.LogError("{ErrorCount} error(s) encountered", errorCount);
+                }
 
-    /// <summary>
-    /// Applies the historical operation-level warning and error rollup semantics for both top-level and nested runs.
-    /// </summary>
-    internal static OperationResult FinalizeOutcome(Operation operation, OperationResult result, ILogger aggregateLogger, ILogger summaryLogger, int warningCount, int errorCount)
-    {
-        if (operation == null)
-        {
-            throw new ArgumentNullException(nameof(operation));
-        }
+                if (warningCount > 0)
+                {
+                    _sessionLogger.LogWarning("{WarningCount} warning(s) encountered", warningCount);
+                    _sessionLogger.LogWarning("{ShownCount} of {WarningCount} warnings:", Math.Min(warningCount, 50), warningCount);
+                }
 
-        if (result == null)
-        {
-            throw new ArgumentNullException(nameof(result));
-        }
+                if (errorCount > 0)
+                {
+                    _sessionLogger.LogWarning("{ShownCount} of {ErrorCount} errors:", Math.Min(errorCount, 50), errorCount);
+                }
 
-        if (aggregateLogger == null)
-        {
-            throw new ArgumentNullException(nameof(aggregateLogger));
+                _sessionLogger.LogInformation("'{OperationName}' finished with result: success", operationName);
+                break;
+            case ExecutionTaskOutcome.Cancelled:
+                _sessionLogger.LogWarning("Operation '{OperationName}' terminated by user", operationName);
+                _sessionLogger.LogWarning("'{OperationName}' finished with result: cancelled", operationName);
+                break;
+            case ExecutionTaskOutcome.Interrupted:
+                _sessionLogger.LogWarning("Operation '{OperationName}' was interrupted - {ErrorCount} error(s), {WarningCount} warning(s)", operationName, errorCount, warningCount);
+                _sessionLogger.LogWarning("'{OperationName}' finished with result: interrupted", operationName);
+                break;
+            default:
+                _sessionLogger.LogWarning("Operation '{OperationName}' finished with failure - {ErrorCount} error(s), {WarningCount} warning(s)", operationName, errorCount, warningCount);
+                _sessionLogger.LogError("'{OperationName}' finished with result: failure", operationName);
+                break;
         }
-
-        if (summaryLogger == null)
-        {
-            throw new ArgumentNullException(nameof(summaryLogger));
-        }
-
-        if (result.Outcome == ExecutionTaskOutcome.Cancelled)
-        {
-            aggregateLogger.LogWarning("Operation '{OperationName}' terminated by user", operation.OperationName);
-        }
-        else if (result.Outcome == ExecutionTaskOutcome.Interrupted)
-        {
-            aggregateLogger.LogWarning("Operation '{OperationName}' was interrupted - {ErrorCount} error(s), {WarningCount} warning(s)", operation.OperationName, errorCount, warningCount);
-        }
-        else if (result.Outcome == ExecutionTaskOutcome.Completed)
-        {
-            aggregateLogger.LogInformation("Operation '{OperationName}' completed successfully - {ErrorCount} error(s), {WarningCount} warning(s)", operation.OperationName, errorCount, warningCount);
-        }
-        else
-        {
-            aggregateLogger.LogWarning("Operation '{OperationName}' finished with failure - {ErrorCount} error(s), {WarningCount} warning(s)", operation.OperationName, errorCount, warningCount);
-        }
-
-        if (result.Outcome == ExecutionTaskOutcome.Completed)
-        {
-            if (errorCount > 0)
-            {
-                aggregateLogger.LogError("{ErrorCount} error(s) encountered", errorCount);
-            }
-
-            if (warningCount > 0)
-            {
-                aggregateLogger.LogWarning("{WarningCount} warning(s) encountered", warningCount);
-            }
-        }
-
-        if (result.Outcome == ExecutionTaskOutcome.Completed)
-        {
-            if (warningCount > 0)
-            {
-                int numToShow = Math.Min(warningCount, 50);
-                summaryLogger.LogWarning("{ShownCount} of {WarningCount} warnings:", numToShow, warningCount);
-            }
-
-            if (errorCount > 0)
-            {
-                int numToShow = Math.Min(errorCount, 50);
-                summaryLogger.LogWarning("{ShownCount} of {ErrorCount} errors:", numToShow, errorCount);
-            }
-
-            summaryLogger.LogInformation("'{OperationName}' finished with result: success", operation.OperationName);
-        }
-        else if (result.Outcome == ExecutionTaskOutcome.Cancelled)
-        {
-            summaryLogger.LogWarning("'{OperationName}' finished with result: cancelled", operation.OperationName);
-        }
-        else if (result.Outcome == ExecutionTaskOutcome.Interrupted)
-        {
-            summaryLogger.LogWarning("'{OperationName}' finished with result: interrupted", operation.OperationName);
-        }
-        else
-        {
-            summaryLogger.LogError("'{OperationName}' finished with result: failure", operation.OperationName);
-        }
-
-        return result;
     }
 
     /// <summary>
@@ -1251,50 +1040,17 @@ public sealed class ExecutionSession
     }
 
     /// <summary>
-    /// Runs one task-graph read while holding the shared read lock so concurrent traversal stays coherent without
-    /// blocking every other reader.
-    /// </summary>
-    private void WithGraphReadLock(Action action)
-    {
-        WithGraphLock("ExecutionSession.GraphReadLock", action, _graphLock.EnterReadLock, _graphLock.ExitReadLock);
-    }
-
-    /// <summary>
-    /// Runs one task-graph read while holding the shared read lock and returns its result.
+    /// Runs one task-graph read while holding the shared read lock and returns its result, so concurrent traversal stays
+    /// coherent without blocking every other reader. Also measures how long the read waited for the lock and held it.
     /// </summary>
     private T WithGraphReadLock<T>(Func<T> action)
     {
-        return WithGraphLock("ExecutionSession.GraphReadLock", action, _graphLock.EnterReadLock, _graphLock.ExitReadLock);
-    }
-
-    /// <summary>
-    /// Measures how long one graph operation waited to acquire the session lock and how long that operation then held
-    /// the lock while it executed.
-    /// </summary>
-    private static void WithGraphLock(string activityName, Action action, Action enterLock, Action exitLock)
-    {
-        WithGraphLock(
-            activityName,
-            () =>
-            {
-                action();
-                return true;
-            },
-            enterLock,
-            exitLock);
-    }
-
-    /// <summary>
-    /// Measures graph-lock wait and hold time around one graph operation and returns the caller's result.
-    /// </summary>
-    private static T WithGraphLock<T>(string activityName, Func<T> action, Action enterLock, Action exitLock)
-    {
         Stopwatch totalStopwatch = Stopwatch.StartNew();
         Stopwatch waitStopwatch = Stopwatch.StartNew();
-        enterLock();
+        _graphLock.EnterReadLock();
         waitStopwatch.Stop();
 
-        using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity(activityName)
+        using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionSession.GraphReadLock")
             .SetTag("lock.wait_ms", waitStopwatch.Elapsed.TotalMilliseconds.ToString("0.###"));
 
         try
@@ -1306,8 +1062,16 @@ public sealed class ExecutionSession
             TimeSpan holdDuration = totalStopwatch.Elapsed - waitStopwatch.Elapsed;
             activity.SetTag("lock.hold_ms", holdDuration.TotalMilliseconds.ToString("0.###"))
                 .SetTag("lock.total_ms", totalStopwatch.Elapsed.TotalMilliseconds.ToString("0.###"));
-            exitLock();
+            _graphLock.ExitReadLock();
         }
+    }
+
+    /// <summary>
+    /// Returns the session root task without taking the graph lock. Callers must already hold the graph lock.
+    /// </summary>
+    private ExecutionTask GetRootTaskCore()
+    {
+        return _rootTask ?? throw new InvalidOperationException("Session has no root task.");
     }
 
     /// <summary>
@@ -1316,13 +1080,8 @@ public sealed class ExecutionSession
     /// </summary>
     private ExecutionTask GetTaskCore(ExecutionTaskId taskId)
     {
-        ExecutionTask? task = _rootTask?.FindTask(taskId);
-        if (task == null)
-        {
-            throw new InvalidOperationException($"Execution session does not contain task '{taskId}'.");
-        }
-
-        return task;
+        return _rootTask?.FindTask(taskId)
+            ?? throw new InvalidOperationException($"Execution session does not contain task '{taskId}'.");
     }
 
     /// <summary>
@@ -1340,46 +1099,6 @@ public sealed class ExecutionSession
     public bool IsTaskTerminal(ExecutionTaskId taskId)
     {
         return WithGraphReadLock(() => GetTaskCore(taskId).IsTerminal);
-    }
-
-    private void SetTaskStateCore(ExecutionTaskId taskId, ExecutionTaskState state)
-    {
-        ExecutionTask task = GetTaskCore(taskId);
-        task.TransitionState(state);
-    }
-
-    /// <summary>
-    /// Records one semantic outcome change while the caller already holds the graph lock.
-    /// </summary>
-    private void SetTaskOutcomeCore(ExecutionTaskId taskId, ExecutionTaskOutcome? outcome)
-    {
-        ExecutionTask task = GetTaskCore(taskId);
-        task.TransitionOutcome(outcome);
-    }
-
-    /// <summary>
-    /// Interrupts one task while the caller already holds the graph lock.
-    /// </summary>
-    private void InterruptTaskCore(ExecutionTaskId taskId)
-    {
-        GetTaskCore(taskId).Interrupt();
-    }
-
-    /// <summary>
-    /// Completes one task lifecycle while the caller already holds the graph lock.
-    /// </summary>
-    private void CompleteTaskLifecycleCore(ExecutionTaskId taskId, ExecutionTaskOutcome successOutcome = ExecutionTaskOutcome.Completed)
-    {
-        GetTaskCore(taskId).CompleteLifecycle(successOutcome);
-    }
-
-    /// <summary>
-    /// Completes one task status update while the caller already holds the graph lock.
-    /// </summary>
-    private void SetTaskStatusCore(ExecutionTaskId taskId, ExecutionTaskState state, ExecutionTaskOutcome? outcome)
-    {
-        ExecutionTask task = GetTaskCore(taskId);
-        task.TransitionStatus(state, outcome);
     }
 
     /// <summary>
@@ -1424,10 +1143,7 @@ public sealed class ExecutionSession
     /// </summary>
     private void AfterGraphWriteReleased(Action callback)
     {
-        if (callback == null)
-        {
-            throw new ArgumentNullException(nameof(callback));
-        }
+        ArgumentNullException.ThrowIfNull(callback);
 
         /* If no write scope is active on this thread, the callback can run immediately because there is no deferred graph
            mutation boundary left to wait for. */
@@ -1452,14 +1168,6 @@ public sealed class ExecutionSession
     }
 
     /// <summary>
-    /// Completes one task with one explicit semantic outcome while the caller already holds the graph lock.
-    /// </summary>
-    private void CompleteTaskWithOutcomeCore(ExecutionTaskId taskId, ExecutionTaskOutcome outcome)
-    {
-        GetTaskCore(taskId).CompleteWithOutcome(outcome);
-    }
-
-    /// <summary>
     /// Records the semantic outcome for one task without changing its current lifecycle status. This lets a scope become
     /// doomed while nested work is still unwinding.
     /// </summary>
@@ -1468,7 +1176,7 @@ public sealed class ExecutionSession
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionSession.SetTaskOutcome")
             .SetTag("task.id", taskId.Value)
             .SetTag("task.outcome", outcome?.ToString() ?? string.Empty);
-        WithGraphWriteLock(() => SetTaskOutcomeCore(taskId, outcome));
+        WithGraphWriteLock(() => GetTaskCore(taskId).TransitionOutcome(outcome));
     }
 
     /// <summary>
@@ -1479,7 +1187,7 @@ public sealed class ExecutionSession
     {
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionSession.InterruptTask")
             .SetTag("task.id", taskId.Value);
-        WithGraphWriteLock(() => InterruptTaskCore(taskId));
+        WithGraphWriteLock(() => GetTaskCore(taskId).Interrupt());
     }
 
     /// <summary>
@@ -1491,20 +1199,7 @@ public sealed class ExecutionSession
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionSession.CompleteTaskLifecycle")
             .SetTag("task.id", taskId.Value)
             .SetTag("task.outcome", successOutcome.ToString());
-        WithGraphWriteLock(() => CompleteTaskLifecycleCore(taskId, successOutcome));
-    }
-
-    /// <summary>
-    /// Applies one lifecycle/result update as a single externally visible state change so observers never see torn state
-    /// between status and semantic result fields.
-    /// </summary>
-    private void SetTaskStatus(ExecutionTaskId taskId, ExecutionTaskState state, ExecutionTaskOutcome? outcome)
-    {
-        using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionSession.SetTaskStatus")
-            .SetTag("task.id", taskId.Value)
-            .SetTag("task.state", state.ToString())
-            .SetTag("task.outcome", outcome?.ToString() ?? string.Empty);
-        WithGraphWriteLock(() => SetTaskStatusCore(taskId, state, outcome));
+        WithGraphWriteLock(() => GetTaskCore(taskId).CompleteLifecycle(successOutcome));
     }
 
     /// <summary>
@@ -1516,7 +1211,7 @@ public sealed class ExecutionSession
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionSession.CompleteTaskWithOutcome")
             .SetTag("task.id", taskId.Value)
             .SetTag("task.outcome", outcome.ToString());
-        WithGraphWriteLock(() => CompleteTaskWithOutcomeCore(taskId, outcome));
+        WithGraphWriteLock(() => GetTaskCore(taskId).CompleteWithOutcome(outcome));
     }
 
     private TimeSpan GetSessionDuration(DateTimeOffset? now)
@@ -1547,9 +1242,9 @@ public sealed class ExecutionSession
             return;
         }
 
-        for (ExecutionTask? currentTask = task; currentTask != null; currentTask = currentTask.Parent)
+        foreach (ExecutionTask scope in task.SelfAndAncestors())
         {
-            currentTask.ApplySubtreeLogDelta(warningDelta, errorDelta);
+            scope.ApplySubtreeLogDelta(warningDelta, errorDelta);
         }
     }
 

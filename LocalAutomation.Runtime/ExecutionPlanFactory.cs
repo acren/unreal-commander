@@ -18,21 +18,6 @@ public static class ExecutionPlanFactory
     /// </summary>
     public static ExecutionPlan? BuildPlan(Operation operation, OperationParameters operationParameters)
     {
-        if (operation == null)
-        {
-            throw new ArgumentNullException(nameof(operation));
-        }
-
-        if (operationParameters == null)
-        {
-            throw new ArgumentNullException(nameof(operationParameters));
-        }
-
-        if (operationParameters.Target == null)
-        {
-            return null;
-        }
-
         return BuildWrappedPlan(operation, operationParameters, ResolveDefaultLogger());
     }
 
@@ -42,21 +27,9 @@ public static class ExecutionPlanFactory
     /// </summary>
     internal static ExecutionPlan? BuildWrappedPlan(Operation operation, OperationParameters operationParameters, ILogger logger)
     {
-        if (operation == null)
-        {
-            throw new ArgumentNullException(nameof(operation));
-        }
-
-        if (operationParameters == null)
-        {
-            throw new ArgumentNullException(nameof(operationParameters));
-        }
-
-        if (logger == null)
-        {
-            throw new ArgumentNullException(nameof(logger));
-        }
-
+        ArgumentNullException.ThrowIfNull(operation);
+        ArgumentNullException.ThrowIfNull(operationParameters);
+        ArgumentNullException.ThrowIfNull(logger);
         if (operationParameters.Target == null)
         {
             return null;

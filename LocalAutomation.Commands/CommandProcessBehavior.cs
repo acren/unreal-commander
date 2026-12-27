@@ -58,11 +58,7 @@ public sealed class CommandProcessBehavior : IOperationExecutionBehavior
     /// </summary>
     public void DescribeExecutionPlan(ValidatedOperationParameters operationParameters, ExecutionTaskBuilder root)
     {
-        if (root == null)
-        {
-            throw new ArgumentNullException(nameof(root));
-        }
-
+        ArgumentNullException.ThrowIfNull(root);
         ExecutionRetryPolicy? retryPolicy = _resolveRetryPolicy?.Invoke(operationParameters);
         if (retryPolicy != null)
         {
@@ -77,11 +73,7 @@ public sealed class CommandProcessBehavior : IOperationExecutionBehavior
     /// </summary>
     public async Task<OperationResult> ExecuteAsync(ExecutionTaskContext context)
     {
-        if (context == null)
-        {
-            throw new ArgumentNullException(nameof(context));
-        }
-
+        ArgumentNullException.ThrowIfNull(context);
         ValidatedOperationParameters operationParameters = context.ValidatedOperationParameters;
         Command command = BuildEffectiveCommand(operationParameters);
         OperationResult result;
@@ -112,11 +104,7 @@ public sealed class CommandProcessBehavior : IOperationExecutionBehavior
     /// </summary>
     private Command BuildEffectiveCommand(ValidatedOperationParameters operationParameters)
     {
-        if (operationParameters == null)
-        {
-            throw new ArgumentNullException(nameof(operationParameters));
-        }
-
+        ArgumentNullException.ThrowIfNull(operationParameters);
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("CommandProcessBehavior.BuildCommand");
         Command command = _buildCommand(operationParameters)
             ?? throw new InvalidOperationException("Command builder returned no command.");

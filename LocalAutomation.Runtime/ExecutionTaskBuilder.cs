@@ -20,15 +20,6 @@ public abstract class ExecutionNodeBuilderBase<TBuilder>
     }
 
     /// <summary>
-    /// Marks whether this node should be collapsed out of the graph projection until hidden tasks are revealed.
-    /// </summary>
-    public TBuilder HideInGraph(bool hidden = true)
-    {
-        SetHiddenInGraph(hidden);
-        return (TBuilder)this;
-    }
-
-    /// <summary>
     /// Marks this node as one of several comparable branches, so a task table can show marked siblings side by side as
     /// columns. Tables use the first group of two or more marked siblings and show every other task as a row.
     /// </summary>
@@ -39,8 +30,6 @@ public abstract class ExecutionNodeBuilderBase<TBuilder>
     }
 
     protected abstract void SetDescription(string? description);
-
-    protected abstract void SetHiddenInGraph(bool hidden);
 
     protected abstract void SetShownAsColumn();
 }
@@ -71,26 +60,12 @@ public sealed class ExecutionTaskBuilder : ExecutionNodeBuilderBase<ExecutionTas
 
     protected override void SetDescription(string? description)
     {
-        _owner.SetDescription(_task, description);
-    }
-
-    protected override void SetHiddenInGraph(bool hidden)
-    {
-        _owner.SetGraphVisibility(_task, hidden);
+        _task.SetDescription(description);
     }
 
     protected override void SetShownAsColumn()
     {
-        _owner.SetShownAsColumn(_task);
-    }
-
-    /// <summary>
-    /// Declares that this task depends on the provided earlier task.
-    /// </summary>
-    public ExecutionTaskBuilder After(ExecutionTaskId dependencyId)
-    {
-        _owner.AddTaskDependency(_task, dependencyId);
-        return this;
+        _task.SetShownAsColumn();
     }
 
     /// <summary>
@@ -100,7 +75,7 @@ public sealed class ExecutionTaskBuilder : ExecutionNodeBuilderBase<ExecutionTas
     {
         foreach (ExecutionTaskId dependencyId in dependencyIds)
         {
-            _owner.AddTaskDependency(_task, dependencyId);
+            _task.AddDependency(dependencyId);
         }
 
         return this;
@@ -158,11 +133,7 @@ public sealed class ExecutionTaskBuilder : ExecutionNodeBuilderBase<ExecutionTas
     /// </summary>
     public ExecutionTaskBuilder Run(Func<ExecutionTaskContext, Task> executeAsync, out ExecutionTaskId executionTaskId)
     {
-        if (executeAsync == null)
-        {
-            throw new ArgumentNullException(nameof(executeAsync));
-        }
-
+        ArgumentNullException.ThrowIfNull(executeAsync);
         executionTaskId = _owner.AttachBody(_task, async context =>
         {
             await executeAsync(context);
@@ -203,17 +174,8 @@ public sealed class ExecutionTaskBuilder : ExecutionNodeBuilderBase<ExecutionTas
     /// </summary>
     public ExecutionTaskBuilder Run(Func<Task> executeAsync, out ExecutionTaskId executionTaskId)
     {
-        if (executeAsync == null)
-        {
-            throw new ArgumentNullException(nameof(executeAsync));
-        }
-
-        executionTaskId = _owner.AttachBody(_task, async _ =>
-        {
-            await executeAsync();
-            return OperationResult.Succeeded();
-        });
-        return this;
+        ArgumentNullException.ThrowIfNull(executeAsync);
+        return Run(_ => executeAsync(), out executionTaskId);
     }
 
     /// <summary>
@@ -248,11 +210,7 @@ public sealed class ExecutionTaskBuilder : ExecutionNodeBuilderBase<ExecutionTas
     /// </summary>
     public ExecutionTaskBuilder Children(ExecutionChildMode mode, Action<ExecutionTaskScopeBuilder> build)
     {
-        if (build == null)
-        {
-            throw new ArgumentNullException(nameof(build));
-        }
-
+        ArgumentNullException.ThrowIfNull(build);
         _owner.BuildChildScope(_task, mode, build);
         return this;
     }

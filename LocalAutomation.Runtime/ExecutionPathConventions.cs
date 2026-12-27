@@ -45,19 +45,18 @@ public static class ExecutionPathConventions
 
         /* Long labels are truncated with a stable hash suffix so two different long names do not silently collapse onto
            the same on-disk folder segment. */
-        string hash = GetStableHashSuffix(source, HashSuffixLength);
+        string hash = ComputeStableHash(source, HashSuffixLength);
         int prefixLength = maxLength - hash.Length;
         return compact.Substring(0, prefixLength) + hash;
     }
 
     /// <summary>
-    /// Generates one stable short hash suffix for compacted path segments.
+    /// Returns the first characters of the uppercase SHA-256 hex text for a path identity string. Folder names on disk
+    /// depend on this exact output.
     /// </summary>
-    private static string GetStableHashSuffix(string source, int length)
+    internal static string ComputeStableHash(string source, int length)
     {
-        using SHA256 sha = SHA256.Create();
-        byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(source));
-        string hex = BitConverter.ToString(hash).Replace("-", string.Empty, StringComparison.Ordinal);
-        return hex.Substring(0, length);
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(source));
+        return Convert.ToHexString(hash).Substring(0, length);
     }
 }

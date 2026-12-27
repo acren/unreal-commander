@@ -119,7 +119,7 @@ public sealed class ExecutionRetryPolicy
     /// </summary>
     public bool ShouldRetry(ExecutionRetryContext context)
     {
-        _ = context ?? throw new ArgumentNullException(nameof(context));
+        ArgumentNullException.ThrowIfNull(context);
         return context.AttemptNumber < MaxAttempts && _shouldRetry(context);
     }
 
@@ -130,7 +130,7 @@ public sealed class ExecutionRetryPolicy
     /// </summary>
     internal bool IsFailureRetryable(ExecutionRetryContext context)
     {
-        _ = context ?? throw new ArgumentNullException(nameof(context));
+        ArgumentNullException.ThrowIfNull(context);
         return _shouldRetry(context);
     }
 
@@ -139,7 +139,7 @@ public sealed class ExecutionRetryPolicy
     /// </summary>
     public TimeSpan GetDelay(ExecutionRetryContext context)
     {
-        _ = context ?? throw new ArgumentNullException(nameof(context));
+        ArgumentNullException.ThrowIfNull(context);
         TimeSpan delay = _getDelay(context);
         if (delay < TimeSpan.Zero)
         {
@@ -159,11 +159,7 @@ public sealed class ExecutionRetryPolicy
     /// <exception cref="ArgumentException">Fewer than two policies.</exception>
     public static ExecutionRetryPolicy Or(params ExecutionRetryPolicy[] policies)
     {
-        if (policies == null)
-        {
-            throw new ArgumentNullException(nameof(policies));
-        }
-
+        ArgumentNullException.ThrowIfNull(policies);
         if (policies.Length < 2)
         {
             throw new ArgumentException("At least two retry policies are required.", nameof(policies));
@@ -176,23 +172,11 @@ public sealed class ExecutionRetryPolicy
             maxAttempts: maxAttempts,
             shouldRetry: context =>
             {
-                int[]? counts = policyAttempts.Value;
-                if (counts == null)
-                {
-                    counts = new int[policies.Length];
-                    policyAttempts.Value = counts;
-                }
-
+                int[] counts = policyAttempts.Value ??= new int[policies.Length];
                 for (int i = 0; i < policies.Length; i++)
                 {
-                    if (!policies[i].IsFailureRetryable(context))
-                    {
-                        continue;
-                    }
-
-                    counts[i]++;
-
-                    if (counts[i] < policies[i].MaxAttempts)
+                    // Only a policy that matches the failure uses its own attempt budget.
+                    if (policies[i].IsFailureRetryable(context) && ++counts[i] < policies[i].MaxAttempts)
                     {
                         return true;
                     }
@@ -202,22 +186,11 @@ public sealed class ExecutionRetryPolicy
             },
             getDelay: context =>
             {
-                TimeSpan maxDelay = TimeSpan.Zero;
-
-                for (int i = 0; i < policies.Length; i++)
-                {
-                    if (!policies[i].IsFailureRetryable(context))
-                    {
-                        continue;
-                    }
-
-                    TimeSpan current = policies[i].GetDelay(context);
-                    if (current > maxDelay)
-                    {
-                        maxDelay = current;
-                    }
-                }
-
+                TimeSpan maxDelay = policies
+                    .Where(policy => policy.IsFailureRetryable(context))
+                    .Select(policy => policy.GetDelay(context))
+                    .DefaultIfEmpty(TimeSpan.Zero)
+                    .Max();
                 return maxDelay > TimeSpan.Zero
                     ? maxDelay
                     : policies[0].GetDelay(context);

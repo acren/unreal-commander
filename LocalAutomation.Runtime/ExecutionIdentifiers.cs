@@ -20,11 +20,6 @@ public readonly record struct ExecutionPlanId
     public string Value { get; }
 
     public override string ToString() => Value;
-
-    public static ExecutionPlanId? FromNullable(string? value)
-    {
-        return string.IsNullOrWhiteSpace(value) ? null : new ExecutionPlanId(value);
-    }
 }
 
 /// <summary>
@@ -50,11 +45,6 @@ public readonly record struct ExecutionTaskId
     {
         return new ExecutionTaskId(Guid.NewGuid().ToString("N"));
     }
-
-    public static ExecutionTaskId? FromNullable(string? value)
-    {
-        return string.IsNullOrWhiteSpace(value) ? null : new ExecutionTaskId(value);
-    }
 }
 
 /// <summary>
@@ -79,11 +69,6 @@ public readonly record struct ExecutionSessionId
     public static ExecutionSessionId New()
     {
         return new ExecutionSessionId(Guid.NewGuid().ToString("N"));
-    }
-
-    public static ExecutionSessionId? FromNullable(string? value)
-    {
-        return string.IsNullOrWhiteSpace(value) ? null : new ExecutionSessionId(value);
     }
 }
 

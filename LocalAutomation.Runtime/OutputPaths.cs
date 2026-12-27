@@ -148,12 +148,4 @@ public static class OutputPaths
     {
         return Path.Combine(outputPath, "TestReport");
     }
-
-    /// <summary>
-    /// Returns the default exported JSON report file path for a specific operation run.
-    /// </summary>
-    public static string GetTestReportFilePath(string outputPath)
-    {
-        return Path.Combine(GetTestReportPath(outputPath), "index.json");
-    }
 }

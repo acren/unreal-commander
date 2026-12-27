@@ -34,14 +34,8 @@ public sealed class ExecutionTaskScopeBuilder
     /// </summary>
     public ExecutionTaskBuilder Task(string title, string? description = null)
     {
-        if (_mode == ExecutionChildMode.Parallel)
-        {
-            PrepareParallelDeclaration();
-            return _owner.DeclareScopedParallelRelativeTask(_parentId, title, description, _incomingFrontier, _completionFrontier);
-        }
-
-        _hasDeclaredTasks = true;
-        return _owner.DeclareScopedSequentialRelativeTask(_parentId, title, description, _completionFrontier);
+        PrepareDeclaration();
+        return _owner.DeclareScopedRelativeTask(_parentId, title, description, _mode, _incomingFrontier, _completionFrontier);
     }
 
     /// <summary>
@@ -89,7 +83,7 @@ public sealed class ExecutionTaskScopeBuilder
         Func<OperationParameters> createParameters,
         Func<IOperationParameterContext, OperationParameters>? createRuntimeParameters = null)
     {
-        _ = childOperation ?? throw new ArgumentNullException(nameof(childOperation));
+        ArgumentNullException.ThrowIfNull(childOperation);
         return AddChildOperation(childOperation.OperationName, childOperation, createParameters, createRuntimeParameters: createRuntimeParameters);
     }
 
@@ -103,23 +97,18 @@ public sealed class ExecutionTaskScopeBuilder
         string? description = null,
         Func<IOperationParameterContext, OperationParameters>? createRuntimeParameters = null)
     {
-        _ = childOperation ?? throw new ArgumentNullException(nameof(childOperation));
-        if (_mode == ExecutionChildMode.Parallel)
-        {
-            PrepareParallelDeclaration();
-            return _owner.DeclareScopedParallelChildOperation(_parentId, childOperation, createParameters, title, description, createRuntimeParameters, _incomingFrontier, _completionFrontier);
-        }
-
-        _hasDeclaredTasks = true;
-        return _owner.DeclareScopedSequentialChildOperation(_parentId, childOperation, createParameters, title, description, createRuntimeParameters, _completionFrontier);
+        ArgumentNullException.ThrowIfNull(childOperation);
+        PrepareDeclaration();
+        return _owner.DeclareScopedChildOperation(_parentId, childOperation, createParameters, title, description, createRuntimeParameters, _mode, _incomingFrontier, _completionFrontier);
     }
 
     /// <summary>
-    /// Switches a parallel scope from inherited incoming frontier to the union of explicitly declared sibling leaves.
+    /// Switches a parallel scope from inherited incoming frontier to the union of explicitly declared sibling leaves
+    /// before its first declaration. A sequenced scope keeps the incoming frontier as its first dependency.
     /// </summary>
-    private void PrepareParallelDeclaration()
+    private void PrepareDeclaration()
     {
-        if (!_hasDeclaredTasks)
+        if (_mode == ExecutionChildMode.Parallel && !_hasDeclaredTasks)
         {
             _completionFrontier.Clear();
         }

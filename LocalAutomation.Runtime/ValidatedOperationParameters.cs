@@ -18,16 +18,12 @@ public sealed class ValidatedOperationParameters
     /// </summary>
     public ValidatedOperationParameters(Operation operation, OperationParameters raw)
     {
-        if (operation == null)
-        {
-            throw new ArgumentNullException(nameof(operation));
-        }
-
-        OperationParameters operationParameters = raw ?? throw new ArgumentNullException(nameof(raw));
-        Target = operationParameters.Target ?? throw new InvalidOperationException($"Operation '{operation.OperationName}' requires a target before accessing options.");
+        ArgumentNullException.ThrowIfNull(operation);
+        ArgumentNullException.ThrowIfNull(raw);
+        Target = raw.Target ?? throw new InvalidOperationException($"Operation '{operation.OperationName}' requires a target before accessing options.");
         _operationName = operation.OperationName;
         _declaredOptionTypes = operation.GetRequiredOptionSetTypes(Target).ToHashSet();
-        _raw = operationParameters;
+        _raw = raw;
     }
 
     /// <summary>
@@ -38,10 +34,11 @@ public sealed class ValidatedOperationParameters
         _operationName = string.IsNullOrWhiteSpace(operationName)
             ? throw new ArgumentException("Operation name is required.", nameof(operationName))
             : operationName;
-        OperationParameters operationParameters = raw ?? throw new ArgumentNullException(nameof(raw));
-        Target = operationParameters.Target ?? throw new InvalidOperationException($"Operation '{_operationName}' requires a target before accessing options.");
-        _declaredOptionTypes = new HashSet<Type>((declaredOptionTypes ?? throw new ArgumentNullException(nameof(declaredOptionTypes))).Where(type => type != null));
-        _raw = operationParameters;
+        ArgumentNullException.ThrowIfNull(raw);
+        Target = raw.Target ?? throw new InvalidOperationException($"Operation '{_operationName}' requires a target before accessing options.");
+        ArgumentNullException.ThrowIfNull(declaredOptionTypes);
+        _declaredOptionTypes = declaredOptionTypes.Where(type => type != null).ToHashSet();
+        _raw = raw;
     }
 
     private readonly OperationParameters _raw;

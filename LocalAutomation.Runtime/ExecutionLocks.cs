@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
-using System.Threading.Tasks;
 
 namespace LocalAutomation.Runtime;
 
@@ -30,28 +29,25 @@ internal static class ExecutionLocks
     internal static event Action? Changed;
 
     /// <summary>
-    /// Registers or refreshes one scheduler-ready task and atomically acquires all requested claim groups only when that
-    /// ready task is the best eligible waiter. Each group receives its own release handle so task-owned scopes can end at
-    /// their own lifecycle boundaries.
+    /// Registers or refreshes one scheduler-ready task and atomically acquires all requested lock scopes only when that
+    /// ready task is the best eligible waiter. Each scope receives its own release handle so task-owned scopes can end at
+    /// their own lifecycle boundaries. Release is synchronous because a handle only mutates the in-process lock table, so
+    /// release ordering stays deterministic without fire-and-forget cleanup.
     /// </summary>
     internal static bool TryAcquireOrWait(
         ExecutionTaskId taskId,
-        IReadOnlyList<(ExecutionTask Owner, IReadOnlyList<ExecutionTaskId> OwnerAncestry, ExecutionTaskBodyStatus BodyStatusOnGrant, IReadOnlyList<ExecutionLock> Locks)> executionLockGroups,
+        IReadOnlyList<PendingExecutionLockScope> lockScopes,
         int priority,
-        out IReadOnlyList<IAsyncDisposable> handles)
+        out IReadOnlyList<IDisposable> handles)
     {
-        handles = Array.Empty<IAsyncDisposable>();
+        handles = Array.Empty<IDisposable>();
         if (taskId == default)
         {
             throw new ArgumentException("A task id is required for lock wait registration.", nameof(taskId));
         }
 
-        if (executionLockGroups == null)
-        {
-            throw new ArgumentNullException(nameof(executionLockGroups));
-        }
-
-        IReadOnlyList<IReadOnlyList<LockClaim>> requestedGroups = BuildRequestedClaimGroups(executionLockGroups);
+        ArgumentNullException.ThrowIfNull(lockScopes);
+        IReadOnlyList<IReadOnlyList<LockClaim>> requestedGroups = BuildRequestedClaimGroups(lockScopes);
         IReadOnlyList<LockClaim> requestedClaims = requestedGroups.SelectMany(group => group).ToList();
         if (requestedClaims.Count == 0)
         {
@@ -91,7 +87,7 @@ internal static class ExecutionLocks
                     _heldClaims.AddRange(group);
                 }
 
-                handles = requestedGroups.Select(group => (IAsyncDisposable)new Releaser(group)).ToList();
+                handles = requestedGroups.Select(group => new Releaser(group)).ToList();
                 return true;
             }
 
@@ -115,17 +111,6 @@ internal static class ExecutionLocks
     }
 
     /// <summary>
-    /// Releases one previously granted lock handle through the same synchronous boundary the scheduler already uses for
-    /// failed task admission. Lock handles only mutate the in-process lock table, so blocking here keeps release ordering
-    /// deterministic without introducing fire-and-forget cleanup.
-    /// </summary>
-    internal static void ReleaseHandle(IAsyncDisposable handle)
-    {
-        _ = handle ?? throw new ArgumentNullException(nameof(handle));
-        handle.DisposeAsync().AsTask().GetAwaiter().GetResult();
-    }
-
-    /// <summary>
     /// Removes one queued task from global lock arbitration.
     /// </summary>
     internal static void UnregisterWaiter(ExecutionTaskId taskId)
@@ -143,22 +128,22 @@ internal static class ExecutionLocks
     }
 
     /// <summary>
-    /// Normalizes grouped lock declarations into deterministic claim sets while preserving each release group.
+    /// Normalizes the requested lock scopes into deterministic claim sets while preserving each release group.
     /// </summary>
-    private static IReadOnlyList<IReadOnlyList<LockClaim>> BuildRequestedClaimGroups(
-        IReadOnlyList<(ExecutionTask Owner, IReadOnlyList<ExecutionTaskId> OwnerAncestry, ExecutionTaskBodyStatus BodyStatusOnGrant, IReadOnlyList<ExecutionLock> Locks)> executionLockGroups)
+    private static IReadOnlyList<IReadOnlyList<LockClaim>> BuildRequestedClaimGroups(IReadOnlyList<PendingExecutionLockScope> lockScopes)
     {
         List<IReadOnlyList<LockClaim>> requestedGroups = new();
-        foreach ((ExecutionTask owner, IReadOnlyList<ExecutionTaskId> ownerAncestry, ExecutionTaskBodyStatus bodyStatusOnGrant, IReadOnlyList<ExecutionLock> locks) in executionLockGroups)
+        foreach ((ExecutionTask owner, IReadOnlyList<ExecutionLock> locks, ExecutionTaskBodyStatus bodyStatusOnGrant) in lockScopes)
         {
             if (owner == null)
             {
                 throw new InvalidOperationException("Execution lock owner task is required.");
             }
 
-            IReadOnlyList<ExecutionTaskId> normalizedAncestry = NormalizeOwnerAncestry(owner.Id, ownerAncestry);
+            // The ancestry is captured in the claim so descendant compatibility can be answered from the claim alone.
+            IReadOnlyList<ExecutionTaskId> ownerAncestry = owner.SelfAndAncestors().Select(task => task.Id).ToList();
             IReadOnlyList<LockClaim> groupClaims = NormalizeExecutionLocks(locks)
-                .Select(executionLock => new LockClaim(executionLock.Key, owner, normalizedAncestry, bodyStatusOnGrant))
+                .Select(executionLock => new LockClaim(executionLock.Key, owner, ownerAncestry, bodyStatusOnGrant))
                 .ToList();
             if (groupClaims.Count > 0)
             {
@@ -174,26 +159,12 @@ internal static class ExecutionLocks
     /// </summary>
     private static IReadOnlyList<ExecutionLock> NormalizeExecutionLocks(IEnumerable<ExecutionLock> executionLocks)
     {
-        _ = executionLocks ?? throw new ArgumentNullException(nameof(executionLocks));
+        ArgumentNullException.ThrowIfNull(executionLocks);
         return executionLocks
             .Where(executionLock => executionLock != null)
             .DistinctBy(executionLock => executionLock.Key, StringComparer.Ordinal)
             .OrderBy(executionLock => executionLock.Key, StringComparer.Ordinal)
             .ToList();
-    }
-
-    /// <summary>
-    /// Ensures the owner ancestry contains the owner id so descendant compatibility can be answered from a claim alone.
-    /// </summary>
-    private static IReadOnlyList<ExecutionTaskId> NormalizeOwnerAncestry(ExecutionTaskId ownerTaskId, IReadOnlyList<ExecutionTaskId>? ownerAncestry)
-    {
-        List<ExecutionTaskId> ancestry = ownerAncestry?.Where(taskId => taskId != default).Distinct().ToList() ?? new List<ExecutionTaskId>();
-        if (!ancestry.Contains(ownerTaskId))
-        {
-            ancestry.Add(ownerTaskId);
-        }
-
-        return ancestry;
     }
 
     /// <summary>
@@ -258,7 +229,7 @@ internal static class ExecutionLocks
     /// <summary>
     /// Returns whether a body status makes declared locks block outsiders while allowing descendant active claims.
     /// </summary>
-    private static bool HasReservationBehavior(ExecutionTaskBodyStatus bodyStatus)
+    internal static bool HasReservationBehavior(ExecutionTaskBodyStatus bodyStatus)
     {
         return bodyStatus is ExecutionTaskBodyStatus.None or ExecutionTaskBodyStatus.WaitingForChild;
     }
@@ -298,7 +269,7 @@ internal static class ExecutionLocks
     /// <summary>
     /// Owns one acquired claim set and returns those claims to the global coordinator when disposed.
     /// </summary>
-    private sealed class Releaser(IReadOnlyList<LockClaim> claims) : IAsyncDisposable
+    private sealed class Releaser(IReadOnlyList<LockClaim> claims) : IDisposable
     {
         private int _disposed;
 
@@ -308,26 +279,14 @@ internal static class ExecutionLocks
         internal IReadOnlyList<LockClaim> Claims { get; } = claims;
 
         /// <summary>
-        /// Gets whether this release handle has already returned its claims to the global coordinator.
-        /// </summary>
-        internal bool IsDisposed => _disposed != 0;
-
-        /// <summary>
         /// Releases the granted claims once, skipping notification for the shared lock-free path.
         /// </summary>
-        public ValueTask DisposeAsync()
+        public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            {
-                return default;
-            }
-
-            if (Claims.Count > 0)
+            if (Interlocked.Exchange(ref _disposed, 1) == 0 && Claims.Count > 0)
             {
                 Release(this);
             }
-
-            return default;
         }
     }
 
@@ -374,3 +333,8 @@ internal static class ExecutionLocks
         }
     }
 }
+
+/// <summary>
+/// Carries one not-yet-acquired task-scope lock declaration together with the task that owns the eventual release.
+/// </summary>
+internal sealed record PendingExecutionLockScope(ExecutionTask Owner, IReadOnlyList<ExecutionLock> Locks, ExecutionTaskBodyStatus BodyStatusOnGrant);

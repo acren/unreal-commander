@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 
@@ -29,35 +27,15 @@ public static class Workspaces
     }
 
     /// <summary>
-    /// Returns the persistent workspace for the provided ordered identity parts.
-    /// </summary>
-    public static Workspace Persistent(params string[] keyParts)
-    {
-        return Persistent((IEnumerable<string>)keyParts);
-    }
-
-    /// <summary>
-    /// Returns the persistent workspace for the provided ordered identity parts without interpreting their meaning.
-    /// </summary>
-    public static Workspace Persistent(IEnumerable<string> keyParts)
-    {
-        return Persistent(new PersistentWorkspaceKey(keyParts));
-    }
-
-    /// <summary>
     /// Returns the persistent workspace for a key that separates hash identity from readable diagnostics.
     /// </summary>
     public static Workspace Persistent(PersistentWorkspaceKey key)
     {
-        if (key == null)
-        {
-            throw new ArgumentNullException(nameof(key));
-        }
-
+        ArgumentNullException.ThrowIfNull(key);
         IReadOnlyList<string> normalizedParts = NormalizeKeyParts(key.HashParts);
-        IReadOnlyList<KeyValuePair<string, string>> normalizedComponents = NormalizeKeyComponents(key.Components, normalizedParts);
+        IReadOnlyList<KeyValuePair<string, string>> normalizedComponents = NormalizeKeyComponents(key.Components);
         // Serialize the ordered part list so separators inside individual parts cannot collapse distinct identities.
-        string cacheKey = ComputeHash(JsonSerializer.Serialize(normalizedParts), PersistentHashLength);
+        string cacheKey = ExecutionPathConventions.ComputeStableHash(JsonSerializer.Serialize(normalizedParts), PersistentHashLength);
         string workspacePath = Path.Combine(OutputPaths.TempRoot(), "PersistentWorkspaces", cacheKey);
         return new Workspace(workspacePath, new[] { new ExecutionLock($"persistent-workspace:{NormalizePathForLock(workspacePath)}") }, cacheKey, normalizedParts, normalizedComponents);
     }
@@ -67,11 +45,7 @@ public static class Workspaces
     /// </summary>
     private static IReadOnlyList<string> NormalizeKeyParts(IEnumerable<string> keyParts)
     {
-        if (keyParts == null)
-        {
-            throw new ArgumentNullException(nameof(keyParts));
-        }
-
+        ArgumentNullException.ThrowIfNull(keyParts);
         List<string> normalizedParts = keyParts.Select(part => part?.Trim() ?? string.Empty).ToList();
         if (normalizedParts.Count == 0)
         {
@@ -87,36 +61,19 @@ public static class Workspaces
     }
 
     /// <summary>
-    /// Validates readable key components, falling back to numbered hash parts when callers provide no labels.
+    /// Trims readable key components and rejects blank names and values.
     /// </summary>
-    private static IReadOnlyList<KeyValuePair<string, string>> NormalizeKeyComponents(IEnumerable<KeyValuePair<string, string>>? components, IReadOnlyList<string> normalizedParts)
+    private static IReadOnlyList<KeyValuePair<string, string>> NormalizeKeyComponents(IEnumerable<KeyValuePair<string, string>> components)
     {
-        List<KeyValuePair<string, string>> normalizedComponents = components?
+        List<KeyValuePair<string, string>> normalizedComponents = components
             .Select(component => new KeyValuePair<string, string>(component.Key?.Trim() ?? string.Empty, component.Value?.Trim() ?? string.Empty))
-            .ToList()
-            ?? new List<KeyValuePair<string, string>>();
+            .ToList();
         if (normalizedComponents.Any(component => string.IsNullOrWhiteSpace(component.Key) || string.IsNullOrWhiteSpace(component.Value)))
         {
             throw new ArgumentException("Persistent workspace key component names and values cannot be null, empty, or whitespace.", nameof(components));
         }
 
-        if (normalizedComponents.Count > 0)
-        {
-            return normalizedComponents;
-        }
-
-        return normalizedParts
-            .Select((part, index) => new KeyValuePair<string, string>($"Part {index + 1}", part))
-            .ToArray();
-    }
-
-    /// <summary>
-    /// Produces a compact uppercase hash for a validated workspace identity string.
-    /// </summary>
-    private static string ComputeHash(string source, int length)
-    {
-        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(source));
-        return Convert.ToHexString(hash).Substring(0, length);
+        return normalizedComponents;
     }
 
     /// <summary>
@@ -136,12 +93,14 @@ public static class Workspaces
 public sealed class PersistentWorkspaceKey
 {
     /// <summary>
-    /// Creates one persistent-workspace key from raw hash parts and optional readable components.
+    /// Creates one persistent-workspace key from raw hash parts and readable components.
     /// </summary>
-    public PersistentWorkspaceKey(IEnumerable<string> hashParts, IEnumerable<KeyValuePair<string, string>>? components = null)
+    public PersistentWorkspaceKey(IEnumerable<string> hashParts, IEnumerable<KeyValuePair<string, string>> components)
     {
-        HashParts = (hashParts ?? throw new ArgumentNullException(nameof(hashParts))).ToArray();
-        Components = components?.ToArray() ?? Array.Empty<KeyValuePair<string, string>>();
+        ArgumentNullException.ThrowIfNull(hashParts);
+        ArgumentNullException.ThrowIfNull(components);
+        HashParts = hashParts.ToArray();
+        Components = components.ToArray();
     }
 
     /// <summary>
@@ -194,10 +153,7 @@ public sealed class Workspace
     /// </summary>
     public void EnsureReady(ILogger logger)
     {
-        if (logger == null)
-        {
-            throw new ArgumentNullException(nameof(logger));
-        }
+        ArgumentNullException.ThrowIfNull(logger);
 
         /* Directory existence is checked before creation so logs can distinguish warm workspace reuse from a new hashed
            root without relying on callers to track that state separately. */
@@ -220,11 +176,7 @@ public sealed class Workspace
     /// </summary>
     public string GetPath(params string[] segments)
     {
-        if (segments == null)
-        {
-            throw new ArgumentNullException(nameof(segments));
-        }
-
+        ArgumentNullException.ThrowIfNull(segments);
         return segments.Aggregate(RootPath, Path.Combine);
     }
 

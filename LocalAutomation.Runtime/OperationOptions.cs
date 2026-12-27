@@ -1,8 +1,12 @@
 using System;
+using System.Collections.Concurrent;
 using System.ComponentModel;
+using System.Linq;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 #nullable enable
 
@@ -14,6 +18,10 @@ namespace LocalAutomation.Runtime;
 [TypeConverter(typeof(ExpandableObjectConverter))]
 public abstract class OperationOptions : ObservableObject, IComparable<OperationOptions>
 {
+    // Keeps the reflected copyable properties of each option type so repeated clones do not reflect again.
+    private static readonly ConcurrentDictionary<Type, PropertyInfo[]> ClonePropertiesCache = new();
+    private static readonly JsonSerializer CloneSerializer = JsonSerializer.CreateDefault();
+
     private IOperationTarget? _operationTarget;
 
     /// <summary>
@@ -33,7 +41,7 @@ public abstract class OperationOptions : ObservableObject, IComparable<Operation
         get
         {
             string name = GetType().Name.Replace("Options", string.Empty);
-            return SplitWordsByUppercase(name);
+            return TypeNameFormatter.SplitWordsByUppercase(name);
         }
     }
 
@@ -57,16 +65,17 @@ public abstract class OperationOptions : ObservableObject, IComparable<Operation
     /// </summary>
     public OperationOptions Clone()
     {
-        return ObjectValueSnapshotService.CloneDetached(this);
-    }
+        OperationOptions clone = (OperationOptions)Activator.CreateInstance(GetType())!;
+        foreach (PropertyInfo property in GetCloneProperties(GetType()))
+        {
+            // A JSON round trip detaches nested reference values, such as collections, from this instance.
+            object? value = property.GetValue(this);
+            property.SetValue(clone, value == null
+                ? null
+                : JToken.FromObject(value, CloneSerializer).ToObject(property.PropertyType, CloneSerializer));
+        }
 
-    /// <summary>
-    /// Raises a property-changed notification from within the runtime assembly so derived option sets do not need to
-    /// call directly into the toolkit base class across assembly boundaries.
-    /// </summary>
-    protected void RaiseOptionsChanged([CallerMemberName] string? propertyName = null)
-    {
-        OnPropertyChanged(propertyName);
+        return clone;
     }
 
     /// <summary>
@@ -124,27 +133,16 @@ public abstract class OperationOptions : ObservableObject, IComparable<Operation
     }
 
     /// <summary>
-    /// Expands PascalCase identifiers into space-separated words for UI labels.
+    /// Returns the public instance properties that hold copyable option state.
     /// </summary>
-    private static string SplitWordsByUppercase(string value)
+    private static PropertyInfo[] GetCloneProperties(Type optionsType)
     {
-        if (string.IsNullOrEmpty(value))
-        {
-            return string.Empty;
-        }
-
-        System.Text.StringBuilder builder = new();
-        for (int index = 0; index < value.Length; index++)
-        {
-            char current = value[index];
-            if (index > 0 && char.IsUpper(current))
-            {
-                builder.Append(' ');
-            }
-
-            builder.Append(current);
-        }
-
-        return builder.ToString();
+        return ClonePropertiesCache.GetOrAdd(optionsType, static type => type
+            .GetProperties(BindingFlags.Instance | BindingFlags.Public)
+            .Where(static property => property.CanRead
+                && property.CanWrite
+                && property.GetIndexParameters().Length == 0
+                && property.GetCustomAttribute<JsonIgnoreAttribute>() == null)
+            .ToArray());
     }
 }

@@ -15,7 +15,8 @@ public sealed class ExecutionPlanBuilder
     private readonly ExecutionPlanId _planId;
     private readonly string _title;
     private readonly List<ExecutionTask> _items = new();
-    private readonly Dictionary<ExecutionTaskId, ParentBuildState> _parentStateByTaskId = new();
+    // Tracks the current completion frontier of each task while nested child declarations are still being authored.
+    private readonly Dictionary<ExecutionTaskId, List<ExecutionTaskId>> _completionFrontierByTaskId = new();
     private readonly Func<Operation, OperationParameters, ExecutionPlan?> _buildChildPlan;
     private IReadOnlyList<Type> _declaredOptionTypes = Array.Empty<Type>();
     private Operation _operation = null!;
@@ -40,29 +41,9 @@ public sealed class ExecutionPlanBuilder
     public ExecutionTaskBuilder Task(string title, string? description = null, ExecutionTaskId? parentId = null)
     {
         ValidateParent(parentId);
-        ExecutionTask task = CreateItem(GenerateTaskId(), title, description, parentId);
+        ExecutionTask task = CreateItem(title, description, parentId);
         AddTaskDefinition(task);
         return new ExecutionTaskBuilder(this, task, parentId);
-    }
-
-    /// <summary>
-    /// Declares one authored task container in the plan, returns its fluent builder, and copies out the authored task id
-    /// so callers can capture stable task identity without separately reading the builder property.
-    /// </summary>
-    public ExecutionTaskBuilder Task(string title, out ExecutionTaskId taskId, string? description = null, ExecutionTaskId? parentId = null)
-    {
-        ExecutionTaskBuilder builder = Task(title, description, parentId);
-        taskId = builder.Id;
-        return builder;
-    }
-
-    /// <summary>
-    /// Root-level sibling scopes are not supported because plans still require one real root container task.
-    /// </summary>
-    public void Children(Action<ExecutionTaskScopeBuilder> build)
-    {
-        _ = build ?? throw new ArgumentNullException(nameof(build));
-        throw new InvalidOperationException("Execution plans require exactly one root task. Declare the root with Task(...), then add children from that root task.");
     }
 
     /// <summary>
@@ -78,8 +59,8 @@ public sealed class ExecutionPlanBuilder
 
     internal void SetBuilderOperationParameters(OperationParameters operationParameters)
     {
-        OperationParameters resolvedOperationParameters = operationParameters ?? throw new ArgumentNullException(nameof(operationParameters));
-        _resolveOperationParameters = _ => resolvedOperationParameters;
+        ArgumentNullException.ThrowIfNull(operationParameters);
+        _resolveOperationParameters = _ => operationParameters;
     }
 
     internal void SetOperation(Operation operation)
@@ -93,15 +74,6 @@ public sealed class ExecutionPlanBuilder
     }
 
     /// <summary>
-    /// Expands one dependency on a previously declared task into dependencies on the current completion frontier of that
-    /// task subtree so explicit After(...) calls still follow authored child and body sequencing.
-    /// </summary>
-    internal void AddTaskDependency(ExecutionTask task, ExecutionTaskId dependencyId)
-    {
-        task.AddDependency(dependencyId);
-    }
-
-    /// <summary>
     /// Updates one task's own authored condition and then recomputes effective participation for that full authored
     /// subtree so disabled parent scopes cascade through existing descendants.
     /// </summary>
@@ -112,60 +84,25 @@ public sealed class ExecutionPlanBuilder
     }
 
     /// <summary>
-    /// Updates the authored description of one task.
-    /// </summary>
-    internal void SetDescription(ExecutionTask task, string? description)
-    {
-        task.SetDescription(description ?? string.Empty);
-    }
-
-    /// <summary>
-    /// Updates whether one authored task is hidden in the graph projection.
-    /// </summary>
-    internal void SetGraphVisibility(ExecutionTask task, bool isHiddenInGraph)
-    {
-        task.SetHiddenInGraph(isHiddenInGraph);
-    }
-
-    /// <summary>
-    /// Marks one authored task as a comparable branch for task tables.
-    /// </summary>
-    internal void SetShownAsColumn(ExecutionTask task)
-    {
-        task.SetShownAsColumn();
-    }
-
-    /// <summary>
     /// Declares one sequential child task beneath the provided parent and immediately advances that parent's completion
     /// frontier to the newly authored child.
     /// </summary>
     internal ExecutionTaskBuilder DeclareSequentialRelativeTask(ExecutionTaskId parentId, string title, string? description)
     {
-        ParentBuildState parentState = GetParentState(parentId);
-        ExecutionTaskBuilder childTask = CreateRelativeTask(parentId, title, description, parentState.CompletionFrontier, parentState.CompletionFrontier);
-        ReplaceFrontier(parentState.CompletionFrontier, childTask.Id);
-        return childTask;
+        List<ExecutionTaskId> parentFrontier = _completionFrontierByTaskId[parentId];
+        return DeclareScopedRelativeTask(parentId, title, description, ExecutionChildMode.Sequenced, parentFrontier, parentFrontier);
     }
 
     /// <summary>
-    /// Declares one sequential task inside an active child scope by depending on that scope's current completion frontier
-    /// and then replacing the scope frontier with the newly authored child.
+    /// Declares one task inside an active child scope. A sequenced task depends on the current scope frontier and then
+    /// replaces it. A parallel task depends on the incoming frontier, stays independent from its siblings, and joins the
+    /// scope frontier.
     /// </summary>
-    internal ExecutionTaskBuilder DeclareScopedSequentialRelativeTask(ExecutionTaskId parentId, string title, string? description, IList<ExecutionTaskId> scopeFrontier)
+    internal ExecutionTaskBuilder DeclareScopedRelativeTask(ExecutionTaskId parentId, string title, string? description, ExecutionChildMode mode, IReadOnlyList<ExecutionTaskId> incomingFrontier, List<ExecutionTaskId> scopeFrontier)
     {
-        ExecutionTaskBuilder childTask = CreateRelativeTask(parentId, title, description, scopeFrontier.ToList(), scopeFrontier);
-        ReplaceFrontier(scopeFrontier, childTask.Id);
-        return childTask;
-    }
-
-    /// <summary>
-    /// Declares one parallel child task inside an active child scope by depending on the incoming scope frontier while
-    /// leaving sibling tasks independent from each other.
-    /// </summary>
-    internal ExecutionTaskBuilder DeclareScopedParallelRelativeTask(ExecutionTaskId parentId, string title, string? description, IReadOnlyList<ExecutionTaskId> incomingFrontier, IList<ExecutionTaskId> scopeFrontier)
-    {
-        ExecutionTaskBuilder childTask = CreateRelativeTask(parentId, title, description, incomingFrontier);
-        AddUnique(scopeFrontier, childTask.Id);
+        bool isParallel = mode == ExecutionChildMode.Parallel;
+        ExecutionTaskBuilder childTask = CreateRelativeTask(parentId, title, description, isParallel ? incomingFrontier : scopeFrontier, isParallel ? null : scopeFrontier);
+        AdvanceFrontier(scopeFrontier, new[] { childTask.Id }, replace: !isParallel);
         return childTask;
     }
 
@@ -175,9 +112,9 @@ public sealed class ExecutionPlanBuilder
     /// </summary>
     internal ExecutionTaskBuilder DeclareNextSiblingTask(ExecutionTaskId previousTaskId, ExecutionTaskId parentId, string title, string? description, IList<ExecutionTaskId>? lastTaskIds)
     {
-        IList<ExecutionTaskId> activeLastTaskIds = lastTaskIds ?? GetParentState(parentId).CompletionFrontier;
+        IList<ExecutionTaskId> activeLastTaskIds = lastTaskIds ?? _completionFrontierByTaskId[parentId];
         ExecutionTaskBuilder siblingTask = CreateRelativeTask(parentId, title, description, new[] { previousTaskId }, activeLastTaskIds);
-        ReplaceFrontier(activeLastTaskIds, siblingTask.Id);
+        AdvanceFrontier(activeLastTaskIds, new[] { siblingTask.Id }, replace: true);
         return siblingTask;
     }
 
@@ -187,17 +124,17 @@ public sealed class ExecutionPlanBuilder
     /// </summary>
     internal void BuildChildScope(ExecutionTask parentTask, ExecutionChildMode mode, Action<ExecutionTaskScopeBuilder> build)
     {
-        _ = parentTask ?? throw new ArgumentNullException(nameof(parentTask));
-        _ = build ?? throw new ArgumentNullException(nameof(build));
+        ArgumentNullException.ThrowIfNull(parentTask);
+        ArgumentNullException.ThrowIfNull(build);
 
         /* Static child scopes and direct Run(...) bodies are mutually exclusive on one authored task. Dynamic children
            inserted later from inside Run(...) remain valid because they do not pass through this build-time path. */
         ValidateTaskCanAcceptStaticChildren(parentTask);
 
-        ParentBuildState parentState = GetParentState(parentTask.Id);
-        ExecutionTaskScopeBuilder scopeBuilder = new(this, parentTask.Id, mode, parentState.CompletionFrontier);
+        List<ExecutionTaskId> parentFrontier = _completionFrontierByTaskId[parentTask.Id];
+        ExecutionTaskScopeBuilder scopeBuilder = new(this, parentTask.Id, mode, parentFrontier);
         build(scopeBuilder);
-        ReplaceFrontier(parentState.CompletionFrontier, scopeBuilder.CompletionFrontier);
+        AdvanceFrontier(parentFrontier, scopeBuilder.CompletionFrontier, replace: true);
     }
 
     /// <summary>
@@ -206,106 +143,51 @@ public sealed class ExecutionPlanBuilder
     /// </summary>
     internal ExecutionTaskId AttachBody(ExecutionTask task, Func<ExecutionTaskContext, Task<OperationResult>> executeAsync)
     {
-        _ = task ?? throw new ArgumentNullException(nameof(task));
-        Func<ExecutionTaskContext, Task<OperationResult>> resolvedExecuteAsync = executeAsync ?? throw new ArgumentNullException(nameof(executeAsync));
+        ArgumentNullException.ThrowIfNull(task);
+        ArgumentNullException.ThrowIfNull(executeAsync);
 
         /* A direct Run(...) body can own dynamic child insertion at runtime, but it cannot share the same authored task
            with a statically declared child subtree because that makes builder-time sequencing ambiguous. */
         ValidateTaskCanAttachBody(task);
 
-        task.SetExecuteAsync(resolvedExecuteAsync);
-        ParentBuildState parentState = GetParentState(task.Id);
-        ReplaceFrontier(parentState.CompletionFrontier, task.Id);
+        task.SetExecuteAsync(executeAsync);
+        AdvanceFrontier(_completionFrontierByTaskId[task.Id], new[] { task.Id }, replace: true);
         return task.Id;
     }
 
     /// <summary>
-    /// Declares one sequential child operation inside an active child scope and advances that scope to the operation's
-    /// leaf tasks so following siblings wait for the full imported subtree.
+    /// Expands one child operation inside an active child scope and wires the imported root to its dependency frontier. A
+    /// sequenced operation depends on the current scope frontier and replaces it with the imported leaf tasks, so
+    /// following siblings wait for the full imported subtree. A parallel operation depends only on the incoming frontier
+    /// and adds its leaf tasks to the scope frontier.
     /// </summary>
-    internal ExecutionTaskBuilder DeclareScopedSequentialChildOperation(
+    internal ExecutionTaskBuilder DeclareScopedChildOperation(
         ExecutionTaskId parentId,
         Operation childOperation,
         Func<OperationParameters> createParameters,
         string title,
         string? description,
         Func<IOperationParameterContext, OperationParameters>? createRuntimeParameters,
-        IList<ExecutionTaskId> scopeFrontier)
-    {
-        return CreateChildOperation(
-            parentId,
-            childOperation,
-            createParameters,
-            title,
-            description,
-            createRuntimeParameters,
-            scopeFrontier.ToList(),
-            leafTaskIds => ReplaceFrontier(scopeFrontier, leafTaskIds),
-            scopeFrontier);
-    }
-
-    /// <summary>
-    /// Declares one parallel child operation inside an active child scope, depending only on the incoming frontier while
-    /// contributing all imported leaf tasks to the scope's shared completion frontier.
-    /// </summary>
-    internal ExecutionTaskBuilder DeclareScopedParallelChildOperation(
-        ExecutionTaskId parentId,
-        Operation childOperation,
-        Func<OperationParameters> createParameters,
-        string title,
-        string? description,
-        Func<IOperationParameterContext, OperationParameters>? createRuntimeParameters,
+        ExecutionChildMode mode,
         IReadOnlyList<ExecutionTaskId> incomingFrontier,
-        IList<ExecutionTaskId> scopeFrontier)
+        List<ExecutionTaskId> scopeFrontier)
     {
-        return CreateChildOperation(
-            parentId,
-            childOperation,
-            createParameters,
-            title,
-            description,
-            createRuntimeParameters,
-            incomingFrontier,
-            leafTaskIds =>
-            {
-                foreach (ExecutionTaskId leafTaskId in leafTaskIds)
-                {
-                    AddUnique(scopeFrontier, leafTaskId);
-                }
-            });
-    }
-
-    /// <summary>
-    /// Expands one child operation beneath the provided parent and wires the imported root to the supplied dependency
-    /// frontier. The caller owns how the imported leaf tasks advance its active scope frontier.
-    /// </summary>
-    private ExecutionTaskBuilder CreateChildOperation(
-        ExecutionTaskId parentId,
-        Operation childOperation,
-        Func<OperationParameters> createParameters,
-        string title,
-        string? description,
-        Func<IOperationParameterContext, OperationParameters>? createRuntimeParameters,
-        IReadOnlyList<ExecutionTaskId> dependencyFrontier,
-        Action<IReadOnlyList<ExecutionTaskId>> updateCompletionFrontier,
-        IList<ExecutionTaskId>? lastTaskIds = null)
-    {
-        Operation resolvedChildOperation = childOperation ?? throw new ArgumentNullException(nameof(childOperation));
-        Func<OperationParameters> createChildParameters = createParameters ?? throw new ArgumentNullException(nameof(createParameters));
-        Action<IReadOnlyList<ExecutionTaskId>> updateFrontier = updateCompletionFrontier ?? throw new ArgumentNullException(nameof(updateCompletionFrontier));
+        ArgumentNullException.ThrowIfNull(childOperation);
+        ArgumentNullException.ThrowIfNull(createParameters);
         ExecutionTask parentTask = GetDefinition(parentId);
 
         /* Child-operation expansion creates a static subtree, so operation roots follow the same body-vs-children rule as
            normal authored child tasks. */
         ValidateTaskCanAcceptStaticChildren(parentTask);
 
-        OperationParameters childParameters = createChildParameters();
-        ExecutionPlan childPlan = _buildChildPlan(resolvedChildOperation, childParameters)
-            ?? throw new InvalidOperationException($"Child operation '{resolvedChildOperation.GetType().Name}' returned no execution plan during authoring.");
-        InsertedExecutionTasks insertedTasks = ExecutionTaskInsertion.InsertUnderParent(
-            childPlan,
-            parentTask.Id,
-            new ChildOperationRootOverrides(title, description ?? string.Empty, isHiddenInGraph: false));
+        ExecutionPlan childPlan = _buildChildPlan(childOperation, createParameters())
+            ?? throw new InvalidOperationException($"Child operation '{childOperation.GetType().Name}' returned no execution plan during authoring.");
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            throw new ArgumentException("Child operation root title is required.", nameof(title));
+        }
+
+        InsertedExecutionTasks insertedTasks = ExecutionTaskInsertion.InsertUnderParent(childPlan, parentTask.Id, title, description ?? string.Empty);
 
         foreach (ExecutionTask childTask in insertedTasks.Tasks)
         {
@@ -321,21 +203,22 @@ public sealed class ExecutionPlanBuilder
             importedRootTask.SetOperationParameterResolver(createRuntimeParameters);
         }
 
-        WireDependencies(importedRootTask, dependencyFrontier);
-        updateFrontier(GetLeafCompletionTaskIds(insertedTasks.Tasks));
-        return new ExecutionTaskBuilder(this, importedRootTask, parentId, lastTaskIds);
+        bool isParallel = mode == ExecutionChildMode.Parallel;
+        WireDependencies(importedRootTask, isParallel ? incomingFrontier : scopeFrontier);
+        AdvanceFrontier(scopeFrontier, GetLeafCompletionTaskIds(insertedTasks.Tasks), replace: !isParallel);
+        return new ExecutionTaskBuilder(this, importedRootTask, parentId, isParallel ? null : scopeFrontier);
     }
 
     /// <summary>
     /// Creates one direct child task and wires it to the provided authored dependency frontier.
     /// </summary>
-    private ExecutionTaskBuilder CreateRelativeTask(ExecutionTaskId parentId, string title, string? description, IReadOnlyList<ExecutionTaskId> dependencyFrontier, IList<ExecutionTaskId>? lastTaskIds = null)
+    private ExecutionTaskBuilder CreateRelativeTask(ExecutionTaskId parentId, string title, string? description, IReadOnlyList<ExecutionTaskId> dependencyFrontier, IList<ExecutionTaskId>? lastTaskIds)
     {
         /* Every statically authored child task funnels through this helper, so the body-vs-static-children invariant only
            needs one enforcement point for Child(...), Children(...), Then(...), and scoped child authoring. */
         ValidateTaskCanAcceptStaticChildren(GetDefinition(parentId));
 
-        ExecutionTask task = CreateItem(GenerateTaskId(), title, description, parentId);
+        ExecutionTask task = CreateItem(title, description, parentId);
         AddTaskDefinition(task);
         // Later-authored child tasks inherit any disabled ancestor condition before the builder returns them.
         RefreshEffectiveConditionSubtree(task.Id);
@@ -394,15 +277,17 @@ public sealed class ExecutionPlanBuilder
     /// <summary>
     /// Creates one authored task with the current builder-wide operation context already attached.
     /// </summary>
-    private ExecutionTask CreateItem(ExecutionTaskId id, string title, string? description, ExecutionTaskId? parentId)
+    private ExecutionTask CreateItem(string title, string? description, ExecutionTaskId? parentId)
     {
         if (string.IsNullOrWhiteSpace(title))
         {
             throw new ArgumentException("Execution item title is required.", nameof(title));
         }
 
+        /* Task ids are globally unique so embedded child plans can keep their authored ids without any parent-side
+           remapping during plan composition or live runtime insertion. */
         TaskSpec spec = new TaskSpec(
-            Id: id,
+            Id: ExecutionTaskId.New(),
             Title: title,
             Operation: _operation,
             Description: description ?? string.Empty,
@@ -428,7 +313,7 @@ public sealed class ExecutionPlanBuilder
     /// </summary>
     private void AddImportedDefinition(ExecutionTask task)
     {
-        _ = task ?? throw new ArgumentNullException(nameof(task));
+        ArgumentNullException.ThrowIfNull(task);
         if (_items.Any(item => item.Id == task.Id))
         {
             throw new InvalidOperationException($"Execution plan already contains task '{task.Id}'. Imported child-operation task ids must be globally unique.");
@@ -457,34 +342,22 @@ public sealed class ExecutionPlanBuilder
     }
 
     /// <summary>
-    /// Replaces one mutable frontier list with a new ordered set of completion task ids.
+    /// Adds completion task ids to one mutable frontier list in order and without duplicates, after it clears the list
+    /// when the new ids replace the frontier.
     /// </summary>
-    private static void ReplaceFrontier(IList<ExecutionTaskId> target, IReadOnlyList<ExecutionTaskId> source)
+    private static void AdvanceFrontier(IList<ExecutionTaskId> frontier, IReadOnlyList<ExecutionTaskId> completionTaskIds, bool replace)
     {
-        target.Clear();
-        foreach (ExecutionTaskId taskId in source)
+        if (replace)
         {
-            AddUnique(target, taskId);
+            frontier.Clear();
         }
-    }
 
-    /// <summary>
-    /// Replaces one mutable frontier list with one single completion task id.
-    /// </summary>
-    private static void ReplaceFrontier(IList<ExecutionTaskId> target, ExecutionTaskId taskId)
-    {
-        target.Clear();
-        target.Add(taskId);
-    }
-
-    /// <summary>
-    /// Adds one completion task id only when it is not already present.
-    /// </summary>
-    private static void AddUnique(ICollection<ExecutionTaskId> target, ExecutionTaskId taskId)
-    {
-        if (!target.Contains(taskId))
+        foreach (ExecutionTaskId taskId in completionTaskIds)
         {
-            target.Add(taskId);
+            if (!frontier.Contains(taskId))
+            {
+                frontier.Add(taskId);
+            }
         }
     }
 
@@ -505,12 +378,12 @@ public sealed class ExecutionPlanBuilder
     }
 
     /// <summary>
-    /// Registers one builder-owned task together with the per-parent authoring state used to track completion frontiers.
+    /// Registers one builder-owned task together with its empty completion frontier.
     /// </summary>
     private void AddTaskDefinition(ExecutionTask task)
     {
         _items.Add(task);
-        _parentStateByTaskId.Add(task.Id, new ParentBuildState());
+        _completionFrontierByTaskId.Add(task.Id, new List<ExecutionTaskId>());
     }
 
     /// <summary>
@@ -552,32 +425,6 @@ public sealed class ExecutionPlanBuilder
     {
         return _items.Where(item => item.ParentId == parentTaskId).ToList();
     }
-
-    /// <summary>
-    /// Returns the builder-owned state for one authored task.
-    /// </summary>
-    private ParentBuildState GetParentState(ExecutionTaskId taskId)
-    {
-        return _parentStateByTaskId[taskId];
-    }
-
-    /// <summary>
-    /// Generates a globally unique task identifier so embedded child plans can keep their authored ids without any
-    /// parent-side remapping during plan composition or live runtime insertion.
-    /// </summary>
-    private ExecutionTaskId GenerateTaskId()
-    {
-        return ExecutionTaskId.New();
-    }
-
-    /// <summary>
-    /// Tracks the current completion frontier for one parent task while nested child declarations are still being
-    /// authored.
-    /// </summary>
-    private sealed class ParentBuildState
-    {
-        public List<ExecutionTaskId> CompletionFrontier { get; } = new();
-    }
 }
 
 /// <summary>
@@ -588,57 +435,25 @@ internal static class ExecutionTaskInsertion
 {
     /// <summary>
     /// Inserts one child plan beneath an existing parent task by attaching the child root directly under that parent while
-    /// preserving every authored task id and internal relationship inside the imported subtree.
+    /// preserving every authored task id and internal relationship inside the imported subtree. Only the imported root
+    /// receives a new parent link and the optional parent-side presentation overrides.
     /// </summary>
-    public static InsertedExecutionTasks InsertUnderParent(ExecutionPlan childPlan, ExecutionTaskId parentTaskId, ChildOperationRootOverrides? rootOverrides = null)
+    public static InsertedExecutionTasks InsertUnderParent(ExecutionPlan childPlan, ExecutionTaskId parentTaskId, string? title = null, string? description = null, bool isHiddenInGraph = false)
     {
-        if (childPlan == null)
+        ArgumentNullException.ThrowIfNull(childPlan);
+        ExecutionTask childRoot = childPlan.Tasks.Single(task => task.ParentId == null);
+        TaskSpec insertedRootSpec = childRoot.Spec with
         {
-            throw new ArgumentNullException(nameof(childPlan));
-        }
-
-        IReadOnlyList<ExecutionTask> orderedTasks = childPlan.Tasks.ToList();
-        ExecutionTask childRoot = orderedTasks.Single(task => task.ParentId == null);
-        List<ExecutionTask> insertedTasks = new(orderedTasks.Count);
-        foreach (ExecutionTask childTask in orderedTasks)
-        {
-            bool isImportedRoot = childTask.Id == childRoot.Id;
-            insertedTasks.Add(CreateImportedTask(childTask, isImportedRoot ? parentTaskId : childTask.ParentId, isImportedRoot ? rootOverrides : null));
-        }
-
+            ParentId = parentTaskId,
+            Title = title ?? childRoot.Title,
+            Description = description ?? childRoot.Description,
+            IsHiddenInGraph = childRoot.IsHiddenInGraph || isHiddenInGraph
+        };
+        List<ExecutionTask> insertedTasks = childPlan.Tasks
+            .Select(task => task.CloneWith(task == childRoot ? insertedRootSpec : task.Spec))
+            .ToList();
         return new InsertedExecutionTasks(insertedTasks, childRoot.Id);
     }
-
-    /// <summary>
-    /// Creates one imported task instance while preserving the authored task id and internal dependency structure from the
-    /// child plan. Only the imported root receives a new parent link and optional parent-side presentation overrides.
-    /// </summary>
-    private static ExecutionTask CreateImportedTask(ExecutionTask childTask, ExecutionTaskId? parentId, ChildOperationRootOverrides? rootOverrides)
-    {
-        return childTask.CloneWith(childTask.Spec with
-        {
-            ParentId = parentId,
-            Title = rootOverrides?.Title ?? childTask.Title,
-            Description = rootOverrides?.Description ?? childTask.Description,
-            IsHiddenInGraph = childTask.IsHiddenInGraph || (rootOverrides?.IsHiddenInGraph ?? false)
-        });
-    }
-}
-
-internal sealed class ChildOperationRootOverrides
-{
-    public ChildOperationRootOverrides(string title, string description, bool isHiddenInGraph)
-    {
-        Title = string.IsNullOrWhiteSpace(title) ? throw new ArgumentException("Child operation root title is required.", nameof(title)) : title;
-        Description = description ?? string.Empty;
-        IsHiddenInGraph = isHiddenInGraph;
-    }
-
-    public string Title { get; }
-
-    public string Description { get; set; }
-
-    public bool IsHiddenInGraph { get; set; }
 }
 
 /// <summary>

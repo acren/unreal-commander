@@ -42,25 +42,8 @@ public abstract class Operation
     /// </summary>
     public static Operation CreateOperation(Type operationType)
     {
-        if (operationType == null)
-        {
-            throw new ArgumentNullException(nameof(operationType));
-        }
-
+        ArgumentNullException.ThrowIfNull(operationType);
         return (Operation)Activator.CreateInstance(operationType)!;
-    }
-
-    /// <summary>
-    /// Returns whether the provided operation type supports the supplied target instance.
-    /// </summary>
-    public static bool OperationTypeSupportsTarget(Type operationType, IOperationTarget target)
-    {
-        if (operationType == null)
-        {
-            return false;
-        }
-
-        return CreateOperation(operationType).SupportsTarget(target);
     }
 
     /// <summary>
@@ -82,7 +65,7 @@ public abstract class Operation
             {
                 if (parameters.GetOptionsInstance(options.GetType()) == null)
                 {
-                    parameters.SetOptions((OperationOptions)options.Clone());
+                    parameters.SetOptions(options.Clone());
                 }
             }
         }
@@ -104,27 +87,13 @@ public abstract class Operation
     }
 
     /// <summary>
-    /// Returns the shared temporary directory used by operation flows.
-    /// </summary>
-    public string GetOperationTempPath()
-    {
-        return Path.Combine(OutputPaths.TempRoot(), ExecutionPathConventions.MakeCompactSegment(OperationName));
-    }
-
-    /// <summary>
     /// Returns the temporary directory used by the provided execution task, isolating live session-backed runs from one
-    /// another while keeping preview-time path resolution stable.
+    /// another.
     /// </summary>
     public string GetOperationTempPath(ExecutionTaskContext context)
     {
-        if (context == null)
-        {
-            throw new ArgumentNullException(nameof(context));
-        }
-
-        return context.TryGetSessionTempRootPath(out string sessionTempRootPath)
-            ? Path.Combine(sessionTempRootPath, ExecutionPathConventions.MakeCompactSegment(OperationName))
-            : GetOperationTempPath();
+        ArgumentNullException.ThrowIfNull(context);
+        return Path.Combine(context.SessionTempRootPath, ExecutionPathConventions.MakeCompactSegment(OperationName));
     }
 
     /// <summary>
@@ -310,30 +279,6 @@ public abstract class Operation
     public abstract bool SupportsTarget(IOperationTarget target);
 
     /// <summary>
-    /// Returns the current target from the parameter state.
-    /// </summary>
-    public IOperationTarget? GetTarget(OperationParameters operationParameters)
-    {
-        return operationParameters.Target;
-    }
-
-    /// <summary>
-    /// Returns the current target from the validated parameter view.
-    /// </summary>
-    public IOperationTarget GetTarget(ValidatedOperationParameters operationParameters)
-    {
-        return operationParameters.Target;
-    }
-
-    /// <summary>
-    /// Returns the log directory used by the operation when one exists.
-    /// </summary>
-    public virtual string? GetLogsPath(OperationParameters operationParameters)
-    {
-        return null;
-    }
-
-    /// <summary>
     /// Creates a parameter object suitable for option discovery for this operation runtime.
     /// </summary>
     protected virtual OperationParameters CreateOperationParameters()
@@ -376,32 +321,7 @@ public abstract class Operation
     /// </summary>
     protected virtual string GetOperationName()
     {
-        return SplitWordsByUppercase(GetType().Name);
-    }
-
-    /// <summary>
-    /// Expands PascalCase identifiers into space-separated words for display.
-    /// </summary>
-    private static string SplitWordsByUppercase(string value)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return string.Empty;
-        }
-
-        System.Text.StringBuilder builder = new();
-        for (int index = 0; index < value.Length; index++)
-        {
-            char current = value[index];
-            if (index > 0 && char.IsUpper(current))
-            {
-                builder.Append(' ');
-            }
-
-            builder.Append(current);
-        }
-
-        return builder.ToString();
+        return TypeNameFormatter.SplitWordsByUppercase(GetType().Name);
     }
 }
 
@@ -429,7 +349,7 @@ public abstract class Operation<T> : Operation where T : IOperationTarget
     /// <summary>
     /// Returns the current target cast to the required target type.
     /// </summary>
-    public new T? GetTarget(OperationParameters operationParameters)
+    public T? GetTarget(OperationParameters operationParameters)
     {
         return (T?)operationParameters.Target;
     }
@@ -437,7 +357,7 @@ public abstract class Operation<T> : Operation where T : IOperationTarget
     /// <summary>
     /// Returns the current target cast to the required target type from the validated parameter view.
     /// </summary>
-    public new T GetTarget(ValidatedOperationParameters operationParameters)
+    public T GetTarget(ValidatedOperationParameters operationParameters)
     {
         return operationParameters.GetTarget<T>();
     }
@@ -447,7 +367,6 @@ public abstract class Operation<T> : Operation where T : IOperationTarget
     /// </summary>
     protected T GetRequiredTarget(ValidatedOperationParameters operationParameters)
     {
-        T? target = GetTarget(operationParameters);
-        return target ?? throw new InvalidOperationException($"Operation {GetType().Name} requires a target of type {typeof(T).Name}.");
+        return GetTarget(operationParameters);
     }
 }

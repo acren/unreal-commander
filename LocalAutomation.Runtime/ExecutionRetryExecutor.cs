@@ -20,9 +20,9 @@ internal static class ExecutionRetryExecutor
         CancellationToken cancellationToken,
         Func<ILogger, Task<OperationResult>> runAttemptAsync)
     {
-        _ = policy ?? throw new ArgumentNullException(nameof(policy));
-        _ = terminalLogger ?? throw new ArgumentNullException(nameof(terminalLogger));
-        _ = runAttemptAsync ?? throw new ArgumentNullException(nameof(runAttemptAsync));
+        ArgumentNullException.ThrowIfNull(policy);
+        ArgumentNullException.ThrowIfNull(terminalLogger);
+        ArgumentNullException.ThrowIfNull(runAttemptAsync);
 
         string effectiveTaskTitle = string.IsNullOrWhiteSpace(taskTitle) ? "Execution task" : taskTitle;
         for (int attemptNumber = 1; attemptNumber <= policy.MaxAttempts; attemptNumber += 1)

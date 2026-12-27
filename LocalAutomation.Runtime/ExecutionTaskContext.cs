@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using LocalAutomation.Core;
@@ -10,31 +11,17 @@ internal sealed class ExecutionTaskRuntimeServices
 {
     private readonly ExecutionSession _session;
     private readonly ExecutionPlanScheduler _scheduler;
-    private readonly Func<ExecutionTaskId, ILogger> _createLogger;
 
-    public ExecutionTaskRuntimeServices(ExecutionSession session, ExecutionPlanScheduler scheduler, Func<ExecutionTaskId, ILogger> createLogger)
+    public ExecutionTaskRuntimeServices(ExecutionSession session, ExecutionPlanScheduler scheduler)
     {
         _session = session ?? throw new ArgumentNullException(nameof(session));
         _scheduler = scheduler ?? throw new ArgumentNullException(nameof(scheduler));
-        _createLogger = createLogger ?? throw new ArgumentNullException(nameof(createLogger));
     }
 
     internal ExecutionTask GetTask(ExecutionTaskId taskId)
     {
         return _session.GetTask(taskId);
     }
-
-    internal ILogger CreateLogger(ExecutionTaskId taskId)
-    {
-        return _createLogger(taskId);
-    }
-
-    internal void SetTaskState(ExecutionTaskId taskId, ExecutionTaskState state)
-    {
-        _session.SetTaskState(taskId, state);
-    }
-
-    internal ExecutionSessionId SessionId => _session.Id;
 
     /// <summary>
     /// Gets the absolute temp root reserved for the live session backing this task context.
@@ -142,12 +129,7 @@ internal sealed class ExecutionParameterContext : IOperationParameterContext
     /// </summary>
     public T GetData<T>() where T : class
     {
-        if (TryGetData(out T? value))
-        {
-            return value ?? throw new InvalidOperationException($"Execution data '{typeof(T).FullName}' was resolved as null for task '{Title}'.");
-        }
-
-        throw new InvalidOperationException($"No execution data of type '{typeof(T).FullName}' is available for task '{Title}' or its ancestors.");
+        return GetRequiredTask().GetData<T>();
     }
 
     /// <summary>
@@ -155,34 +137,7 @@ internal sealed class ExecutionParameterContext : IOperationParameterContext
     /// </summary>
     public bool TryGetData<T>(out T? value) where T : class
     {
-        ExecutionTask? currentTask = GetRequiredTask();
-        while (currentTask != null)
-        {
-            if (currentTask.TryGetLocalData(out value))
-            {
-                return true;
-            }
-
-            currentTask = currentTask.Parent;
-        }
-
-        value = null;
-        return false;
-    }
-
-    /// <summary>
-    /// Returns the current live session temp root when parameter resolution is running inside a session.
-    /// </summary>
-    internal bool TryGetSessionTempRootPath(out string sessionTempRootPath)
-    {
-        if (_runtime == null)
-        {
-            sessionTempRootPath = string.Empty;
-            return false;
-        }
-
-        sessionTempRootPath = _runtime.SessionTempRootPath;
-        return true;
+        return GetRequiredTask().TryGetData(out value);
     }
 
     /// <summary>
@@ -204,12 +159,12 @@ internal sealed class ExecutionParameterContext : IOperationParameterContext
 /// </summary>
 public sealed class ExecutionTaskContext : IOperationParameterContext
 {
-    private readonly ExecutionTaskRuntimeServices? _runtime;
+    private readonly ExecutionTaskRuntimeServices _runtime;
 
     /// <summary>
     /// Creates one execution context for a scheduled task invocation.
     /// </summary>
-    internal ExecutionTaskContext(ExecutionTaskId taskId, string title, ILogger logger, CancellationToken cancellationToken, ValidatedOperationParameters validatedOperationParameters, Operation operation, ExecutionTaskRuntimeServices? runtime = null)
+    internal ExecutionTaskContext(ExecutionTaskId taskId, string title, ILogger logger, CancellationToken cancellationToken, ValidatedOperationParameters validatedOperationParameters, Operation operation, ExecutionTaskRuntimeServices runtime)
     {
         TaskId = taskId;
         Title = string.IsNullOrWhiteSpace(title)
@@ -259,32 +214,15 @@ public sealed class ExecutionTaskContext : IOperationParameterContext
     /// </summary>
     internal static ExecutionTaskContext CreateForRuntimeTask(ExecutionTask task, ILogger logger, CancellationToken cancellationToken, ExecutionTaskRuntimeServices runtime)
     {
-        _ = task ?? throw new ArgumentNullException(nameof(task));
-        _ = logger ?? throw new ArgumentNullException(nameof(logger));
-        _ = runtime ?? throw new ArgumentNullException(nameof(runtime));
+        ArgumentNullException.ThrowIfNull(task);
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(runtime);
 
+        // Operation identity stays tied to the task that will run, not to the resolved parameter bag.
         ExecutionParameterContext parameterContext = new(task.Id, task.Title, logger, cancellationToken, task.Operation, runtime);
         OperationParameters operationParameters = task.ResolveOperationParameters(parameterContext);
-        return CreateWithParameters(task, operationParameters, logger, cancellationToken, runtime);
-    }
-
-    /// <summary>
-    /// Builds one context from a concrete parameter bag while keeping operation identity tied to the task that will run.
-    /// </summary>
-    private static ExecutionTaskContext CreateWithParameters(ExecutionTask task, OperationParameters operationParameters, ILogger logger, CancellationToken cancellationToken, ExecutionTaskRuntimeServices runtime)
-    {
         ValidatedOperationParameters validatedOperationParameters = new(task.Title, operationParameters, task.DeclaredOptionTypes);
         return new ExecutionTaskContext(task.Id, task.Title, logger, cancellationToken, validatedOperationParameters, task.Operation, runtime);
-    }
-
-    /// <summary>
-    /// Creates a sibling execution context for another task within the same logical execution flow while preserving the
-    /// current cancellation token and live session.
-    /// </summary>
-    internal ExecutionTaskContext CreateForTask(ExecutionTask task)
-    {
-        ExecutionTaskRuntimeServices runtime = GetRequiredRuntime();
-        return CreateForRuntimeTask(task, runtime.CreateLogger(task.Id), CancellationToken, runtime);
     }
 
     /// <summary>
@@ -302,7 +240,7 @@ public sealed class ExecutionTaskContext : IOperationParameterContext
     /// </summary>
     public Task<OperationResult> RunChildOperationAsync(Operation operation, OperationParameters operationParameters, bool hideChildOperationRootInGraph = false)
     {
-        return GetRequiredRuntime().RunChildOperationAsync(operation, operationParameters, this, hideChildOperationRootInGraph);
+        return _runtime.RunChildOperationAsync(operation, operationParameters, this, hideChildOperationRootInGraph);
     }
 
     /// <summary>
@@ -341,7 +279,7 @@ public sealed class ExecutionTaskContext : IOperationParameterContext
     /// </summary>
     public void SetData<T>(T value) where T : class
     {
-        GetRequiredTask().SetData(value);
+        GetTask().SetData(value);
     }
 
     /// <summary>
@@ -349,12 +287,7 @@ public sealed class ExecutionTaskContext : IOperationParameterContext
     /// </summary>
     public T GetData<T>() where T : class
     {
-        if (TryGetData(out T? value))
-        {
-            return value ?? throw new InvalidOperationException($"Execution data '{typeof(T).FullName}' was resolved as null for task '{Title}'.");
-        }
-
-        throw new InvalidOperationException($"No execution data of type '{typeof(T).FullName}' is available for task '{Title}' or its ancestors.");
+        return GetTask().GetData<T>();
     }
 
     /// <summary>
@@ -362,37 +295,14 @@ public sealed class ExecutionTaskContext : IOperationParameterContext
     /// </summary>
     public bool TryGetData<T>(out T? value) where T : class
     {
-        if (_runtime == null)
-        {
-            value = null;
-            return false;
-        }
-
-        ExecutionTask? currentTask = GetRequiredTask();
-        while (currentTask != null)
-        {
-            if (currentTask.TryGetLocalData(out value))
-            {
-                return true;
-            }
-
-            currentTask = currentTask.Parent;
-        }
-
-        value = null;
-        return false;
+        return GetTask().TryGetData(out value);
     }
 
     /// <summary>
-    /// Returns the live task for this context and throws when task-scoped state APIs are used outside a session run.
+    /// Returns the live task for this context.
     /// </summary>
-    private ExecutionTask GetRequiredTask()
+    private ExecutionTask GetTask()
     {
-        if (_runtime == null)
-        {
-            throw new InvalidOperationException($"Execution data is only available while task '{Title}' is running inside a live session.");
-        }
-
         return _runtime.GetTask(TaskId);
     }
 
@@ -401,55 +311,12 @@ public sealed class ExecutionTaskContext : IOperationParameterContext
     /// </summary>
     private ExecutionTask GetRequiredOperationRootTask()
     {
-        ExecutionTask? currentTask = GetRequiredTask();
-        while (currentTask != null)
-        {
-            if (currentTask.IsOperationRoot)
-            {
-                return currentTask;
-            }
-
-            currentTask = currentTask.Parent;
-        }
-
-        throw new InvalidOperationException($"Task '{Title}' is not contained within any operation root.");
+        return GetTask().SelfAndAncestors().FirstOrDefault(task => task.IsOperationRoot)
+            ?? throw new InvalidOperationException($"Task '{Title}' is not contained within any operation root.");
     }
 
     /// <summary>
-    /// Returns the current live session identifier when the task is executing inside a runtime session.
+    /// Gets the temp root reserved for the live session that runs this task.
     /// </summary>
-    internal bool TryGetSessionId(out ExecutionSessionId sessionId)
-    {
-        if (_runtime == null)
-        {
-            sessionId = default;
-            return false;
-        }
-
-        sessionId = _runtime.SessionId;
-        return true;
-    }
-
-    /// <summary>
-    /// Returns the current live session's reserved temp root when the task is executing inside a runtime session.
-    /// </summary>
-    internal bool TryGetSessionTempRootPath(out string sessionTempRootPath)
-    {
-        if (_runtime == null)
-        {
-            sessionTempRootPath = string.Empty;
-            return false;
-        }
-
-        sessionTempRootPath = _runtime.SessionTempRootPath;
-        return true;
-    }
-
-    /// <summary>
-    /// Returns the private runtime services for the current execution context.
-    /// </summary>
-    internal ExecutionTaskRuntimeServices GetRequiredRuntime()
-    {
-        return _runtime ?? throw new InvalidOperationException($"Task '{Title}' is not running inside live runtime services.");
-    }
+    internal string SessionTempRootPath => _runtime.SessionTempRootPath;
 }
