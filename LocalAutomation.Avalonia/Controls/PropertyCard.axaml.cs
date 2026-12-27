@@ -69,7 +69,7 @@ public partial class PropertyCard : UserControl
     }
 
     /// <summary>
-    /// Gets or sets the card title shown above the property grid.
+    /// Gets or sets the card title shown above the property grid. A card without a title shows only its rows.
     /// </summary>
     public string? Title
     {

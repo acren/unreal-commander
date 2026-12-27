@@ -110,9 +110,14 @@
                      and one log viewer exist. -->
                 <Border Grid.Row="2"
                         Classes="workspace-host"
-                        Classes.setup="{Binding ExecutionWorkspace.IsSetupSelected}">
+                        Classes.setup="{Binding ExecutionWorkspace.IsSetupSelected}"
+                        IsVisible="{Binding !ExecutionWorkspace.SettingsTab.IsSelected}">
                     <panels:ExecutionWorkspacePanel DataContext="{Binding ExecutionWorkspace}" />
                 </Border>
+                <!-- The wrapper keeps the data context that visibility needs. -->
+                <Panel Grid.Row="2" IsVisible="{Binding ExecutionWorkspace.SettingsTab.IsSelected}">
+                    <panels:SettingsPanel DataContext="{Binding Settings}" />
+                </Panel>
             </Grid>
         </ScrollViewer>
 

@@ -100,10 +100,9 @@ public static class ShellAppBootstrapper
             .AddLocalAutomationApplication(catalog, hostOptions)
             .AddSingleton(shellIdentity)
             .AddSingleton<SessionPersistenceService>()
+            .AddSingleton<SettingsViewModel>()
             .AddSingleton<MainWindowViewModel>()
             .AddTransient<MainWindow>()
-            .AddTransient<SettingsWindowViewModel>()
-            .AddTransient<SettingsWindow>()
             .BuildLocalAutomationServiceProvider();
     }
 

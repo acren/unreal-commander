@@ -65,6 +65,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         OptionEditorService optionEditors,
         ContextActionService contextActions,
         ApplicationSettingsService applicationSettingsService,
+        SettingsViewModel settings,
         SessionPersistenceService sessionPersistence)
     {
         _operationSession = operationSession ?? throw new ArgumentNullException(nameof(operationSession));
@@ -75,6 +76,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         _optionEditors = optionEditors ?? throw new ArgumentNullException(nameof(optionEditors));
         contextActions = contextActions ?? throw new ArgumentNullException(nameof(contextActions));
         applicationSettingsService = applicationSettingsService ?? throw new ArgumentNullException(nameof(applicationSettingsService));
+        Settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _sessionPersistence = sessionPersistence ?? throw new ArgumentNullException(nameof(sessionPersistence));
         _parameterSession = _operationSession.CreateParameterSession();
         _sessionSnapshotSaver = new DebouncedBackgroundSaver<SessionSnapshot>(
@@ -98,6 +100,11 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     /// Gets the view model that owns the target list and target-scoped actions.
     /// </summary>
     public TargetPanelViewModel Target { get; }
+
+    /// <summary>
+    /// Gets the view model that edits and saves the global application settings.
+    /// </summary>
+    public SettingsViewModel Settings { get; }
 
     /// <summary>
     /// Gets the operations compatible with the current target selection.
@@ -287,8 +294,8 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     public RuntimeExecutionPlan? VisibleExecutionPlan => _operationSession.GetExecutionPlan(_currentOperation, _parameterSession.RawValue);
 
     /// <summary>
-    /// Flushes any queued session and target-setting saves immediately so the most recent UI edits are persisted before
-    /// shutdown.
+    /// Flushes any queued session, target-setting, and application-setting saves immediately so the most recent UI edits
+    /// are persisted before shutdown.
     /// </summary>
     public void FlushPendingSessionState()
     {
@@ -296,6 +303,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         // without touching live UI-owned objects from worker threads.
         _targetOptionValuesSaver.Flush(CaptureTargetOptionValues(SelectedTarget?.Target));
         _sessionSnapshotSaver.Flush(CaptureSessionSnapshot());
+        Settings.FlushPendingSave();
     }
 
     /// <summary>
@@ -662,7 +670,8 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// Updates the target rows when the main area changes between target setup, a session, and the application log.
+    /// Updates the target rows when the main area changes between target setup, a session, the application log, and the
+    /// settings.
     /// </summary>
     private void HandleExecutionWorkspacePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {

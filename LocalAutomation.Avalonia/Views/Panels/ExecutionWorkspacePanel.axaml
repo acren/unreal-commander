@@ -16,11 +16,7 @@
             controls:ExecutionMetricsStrip.IsErrorFilterActive="{Binding IsSelectedRuntimeErrorLogFilterActive}">
         <Grid RowDefinitions="Auto,*" MinHeight="0">
             <!-- The plan preview needs no header of its own, because the target setup header is above it. -->
-            <Border IsVisible="{Binding !IsSetupSelected}"
-                    Padding="24,0,16,0"
-                    MinHeight="64"
-                    BorderBrush="{DynamicResource GraphiteLineBrush}"
-                    BorderThickness="0,0,0,1">
+            <Border Classes="page-header" IsVisible="{Binding !IsSetupSelected}">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
                     <StackPanel VerticalAlignment="Center" Spacing="2">
                         <TextBlock Classes="page-title"

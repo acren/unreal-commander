@@ -123,8 +123,9 @@
                     Content="App log"
                     Click="ApplicationLog_Click" />
             <Button Classes="sidebar-row"
+                    Classes.active="{Binding ExecutionWorkspace.SettingsTab.IsSelected}"
                     Content="Settings"
-                    Click="OpenSettings_Click" />
+                    Click="Settings_Click" />
         </StackPanel>
     </Grid>
 </UserControl>

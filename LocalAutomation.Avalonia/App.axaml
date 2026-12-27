@@ -115,6 +115,13 @@
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="6" />
         </Style>
+        <!-- Sessions, the application log and the settings have the same header, so the title stays in place between them. -->
+        <Style Selector="Border.page-header">
+            <Setter Property="Padding" Value="24,0,16,0" />
+            <Setter Property="MinHeight" Value="64" />
+            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineBrush}" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+        </Style>
         <Style Selector="Border.inset">
             <Setter Property="Background" Value="{DynamicResource GraphiteInputBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineSubtleBrush}" />
@@ -251,10 +258,6 @@
         </Style>
         <Style Selector="Button:disabled">
             <Setter Property="Opacity" Value="0.55" />
-        </Style>
-        <Style Selector="Button.small">
-            <Setter Property="Padding" Value="8,4" />
-            <Setter Property="FontSize" Value="11" />
         </Style>
         <!-- Filterable metric badges use button semantics while matching the compact graphite pill shape. -->
         <Style Selector="Button.metric-filter-pill">

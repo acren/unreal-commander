@@ -68,15 +68,18 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
         _applicationSettingsService.Settings.PropertyChanged += HandleApplicationSettingsChanged;
 
         ApplicationLogTab = CreateApplicationLogTab();
+        SettingsTab = CreateSettingsTab();
         PlanPreviewTab = CreatePlanPreviewTab();
         RuntimeTabs.Add(ApplicationLogTab);
+        RuntimeTabs.Add(SettingsTab);
+        // Closing the first session selects the tab before it, so the plan preview must be the last permanent tab.
         RuntimeTabs.Add(PlanPreviewTab);
         SelectedRuntimeTab = PlanPreviewTab;
         AttachApplicationLogStream();
     }
 
     /// <summary>
-    /// Gets the runtime workspace tabs. The first two tabs are the permanent application-log and plan-preview tabs.
+    /// Gets the runtime workspace tabs. The first three are the permanent application-log, settings, and plan-preview tabs.
     /// </summary>
     public ObservableCollection<RuntimeWorkspaceTabViewModel> RuntimeTabs { get; } = new();
 
@@ -86,13 +89,19 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     public RuntimeWorkspaceTabViewModel ApplicationLogTab { get; }
 
     /// <summary>
+    /// Gets the permanent tab that makes the main area show the application settings. It has no tasks and no log.
+    /// </summary>
+    public RuntimeWorkspaceTabViewModel SettingsTab { get; }
+
+    /// <summary>
     /// Gets the permanent tab that previews the plan of the selected target. Selecting it makes the main area show that
     /// target's setup.
     /// </summary>
     public RuntimeWorkspaceTabViewModel PlanPreviewTab { get; }
 
     /// <summary>
-    /// Gets whether the main area shows the setup of the selected target instead of a session or the application log.
+    /// Gets whether the main area shows the setup of the selected target instead of a session, the application log, or the
+    /// settings.
     /// </summary>
     public bool IsSetupSelected => ReferenceEquals(SelectedRuntimeTab, PlanPreviewTab);
 
@@ -1243,6 +1252,20 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
             subtitle: string.Empty,
             kind: RuntimeWorkspaceTabKind.ApplicationLog,
             presentation: new RuntimeWorkspaceTabPresentation(showGraph: false, showLog: true, showRuntimeMetrics: false),
+            graph: CreateExecutionGraphViewModel());
+    }
+
+    /// <summary>
+    /// Creates the permanent workspace tab used for the application settings.
+    /// </summary>
+    private RuntimeWorkspaceTabViewModel CreateSettingsTab()
+    {
+        return new RuntimeWorkspaceTabViewModel(
+            id: "settings",
+            title: "Settings",
+            subtitle: string.Empty,
+            kind: RuntimeWorkspaceTabKind.Settings,
+            presentation: new RuntimeWorkspaceTabPresentation(showGraph: false, showLog: false, showRuntimeMetrics: false),
             graph: CreateExecutionGraphViewModel());
     }
 

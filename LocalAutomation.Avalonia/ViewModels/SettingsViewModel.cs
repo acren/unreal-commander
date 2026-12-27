@@ -7,10 +7,10 @@ using LocalAutomation.Core;
 namespace LocalAutomation.Avalonia.ViewModels;
 
 /// <summary>
-/// Drives the global application settings window and saves host-wide preferences through the shared debounced
+/// Drives the global application settings page and saves host-wide preferences through the shared debounced
 /// background persistence mechanism.
 /// </summary>
-public sealed class SettingsWindowViewModel : ViewModelBase, IDisposable
+public sealed class SettingsViewModel : ViewModelBase, IDisposable
 {
     private static readonly TimeSpan SaveDebounceDelay = TimeSpan.FromMilliseconds(300);
 
@@ -19,9 +19,9 @@ public sealed class SettingsWindowViewModel : ViewModelBase, IDisposable
     private bool _disposed;
 
     /// <summary>
-    /// Creates the settings window view model around global settings and the shared persistence saver.
+    /// Creates the settings view model around global settings and the shared persistence saver.
     /// </summary>
-    public SettingsWindowViewModel(ApplicationSettingsService applicationSettingsService, PersistedSettingsBatchSaver settingsBatchSaver)
+    public SettingsViewModel(ApplicationSettingsService applicationSettingsService, PersistedSettingsBatchSaver settingsBatchSaver)
     {
         _applicationSettingsService = applicationSettingsService ?? throw new ArgumentNullException(nameof(applicationSettingsService));
         settingsBatchSaver = settingsBatchSaver ?? throw new ArgumentNullException(nameof(settingsBatchSaver));
@@ -43,12 +43,12 @@ public sealed class SettingsWindowViewModel : ViewModelBase, IDisposable
     /// </summary>
     public void FlushPendingSave()
     {
-        // Capture one last detached batch before closing so the background saver persists the latest in-memory state.
-        _settingsSaver.Flush(_applicationSettingsService.Capture());
+        // Every edit already queued its values, so without a queued edit there is nothing to write.
+        _settingsSaver.Flush();
     }
 
     /// <summary>
-    /// Unsubscribes from the shared settings instance when the window closes.
+    /// Unsubscribes from the shared settings instance when the shell closes.
     /// </summary>
     public void Dispose()
     {

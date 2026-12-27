@@ -1,0 +1,23 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:LocalAutomation.Avalonia.Controls"
+             xmlns:vm="clr-namespace:LocalAutomation.Avalonia.ViewModels"
+             x:Class="LocalAutomation.Avalonia.Views.Panels.SettingsPanel"
+             x:DataType="vm:SettingsViewModel">
+    <!-- This page holds the global preferences. Every edit applies and saves at once, so it has no buttons. -->
+    <Grid RowDefinitions="Auto,*">
+        <Border Classes="page-header">
+            <TextBlock Classes="page-title" Text="Settings" VerticalAlignment="Center" />
+        </Border>
+        <Grid Grid.Row="1" Margin="24,12,24,24">
+            <!-- The limit keeps the checkboxes near their names in a wide window. -->
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MaxWidth="640" />
+            </Grid.ColumnDefinitions>
+            <!-- The page header already names the only group. The longest setting name needs this width beside its number
+                 field. -->
+            <controls:PropertyCard NameWidth="320"
+                                   PropertyGridTarget="{Binding Settings}" />
+        </Grid>
+    </Grid>
+</UserControl>

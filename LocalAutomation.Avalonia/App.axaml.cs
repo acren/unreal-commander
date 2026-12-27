@@ -34,14 +34,6 @@ public partial class App : AvaloniaApplication
     }
 
     /// <summary>
-    /// Creates a settings window from the launcher-composed provider.
-    /// </summary>
-    public static SettingsWindow CreateSettingsWindow()
-    {
-        return ResolveRequiredService<SettingsWindow>();
-    }
-
-    /// <summary>
     /// Resolves a required shell service from the launcher-composed provider inside the composition boundary.
     /// </summary>
     private static T ResolveRequiredService<T>() where T : notnull

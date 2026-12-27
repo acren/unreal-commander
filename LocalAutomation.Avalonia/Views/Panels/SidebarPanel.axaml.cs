@@ -9,7 +9,7 @@ using LocalAutomation.Avalonia.ViewModels;
 namespace LocalAutomation.Avalonia.Views.Panels;
 
 /// <summary>
-/// Hosts navigation between targets, their execution sessions, the application log, and the settings window.
+/// Hosts navigation between targets, their execution sessions, the application log, and the settings.
 /// </summary>
 public partial class SidebarPanel : UserControl
 {
@@ -164,16 +164,10 @@ public partial class SidebarPanel : UserControl
     }
 
     /// <summary>
-    /// Opens the shared settings window above the shell.
+    /// Shows the application settings.
     /// </summary>
-    private async void OpenSettings_Click(object? sender, RoutedEventArgs e)
+    private void Settings_Click(object? sender, RoutedEventArgs e)
     {
-        if (TopLevel.GetTopLevel(this) is not Window owner)
-        {
-            return;
-        }
-
-        SettingsWindow settingsWindow = App.CreateSettingsWindow();
-        await settingsWindow.ShowDialog(owner);
+        ViewModel.ExecutionWorkspace.SelectedRuntimeTab = ViewModel.ExecutionWorkspace.SettingsTab;
     }
 }

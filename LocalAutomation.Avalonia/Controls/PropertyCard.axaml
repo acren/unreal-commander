@@ -74,6 +74,7 @@
          standard property grid. -->
     <Grid RowDefinitions="Auto,*">
         <Border Padding="0,0,0,8"
+                IsVisible="{Binding Title, RelativeSource={RelativeSource AncestorType=controls:PropertyCard}, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                 BorderBrush="{DynamicResource GraphiteLineBrush}"
                 BorderThickness="0,0,0,1">
             <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=controls:PropertyCard}}"

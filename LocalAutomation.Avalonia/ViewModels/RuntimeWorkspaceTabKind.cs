@@ -11,6 +11,11 @@ public enum RuntimeWorkspaceTabKind
     ApplicationLog,
 
     /// <summary>
+    /// Represents the pinned application settings tab.
+    /// </summary>
+    Settings,
+
+    /// <summary>
     /// Represents the pinned live plan-preview tab.
     /// </summary>
     PlanPreview,
