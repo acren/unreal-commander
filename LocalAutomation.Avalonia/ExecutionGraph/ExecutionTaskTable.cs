@@ -185,11 +185,13 @@ public sealed class ExecutionTaskTable
 public sealed class ExecutionTaskTableRow
 {
     /// <summary>
-    /// Creates a row from its title, tree depth, and cells.
+    /// Creates a row from its title, tree depth, and cells. At least one cell must have a task.
     /// </summary>
     public ExecutionTaskTableRow(string title, int depth, IReadOnlyList<ExecutionTaskTableCell> cells)
     {
         Title = title;
+        // The same step of each column does the same work, so the first description stands for all of them.
+        Description = cells.Select(cell => cell.Node).OfType<ExecutionNodeViewModel>().First().Task.Description;
         Depth = depth;
         Cells = cells;
     }
@@ -198,6 +200,11 @@ public sealed class ExecutionTaskTableRow
     /// Gets the task title shared by all cells.
     /// </summary>
     public string Title { get; }
+
+    /// <summary>
+    /// Gets the explanation of the task, which is empty when its author gave none.
+    /// </summary>
+    public string Description { get; }
 
     /// <summary>
     /// Gets the number of rows above this one in its ancestor chain.
@@ -216,7 +223,8 @@ public sealed class ExecutionTaskTableRow
     {
         return Depth == other.Depth &&
             Cells.Count == other.Cells.Count &&
-            string.Equals(Title, other.Title, StringComparison.Ordinal);
+            string.Equals(Title, other.Title, StringComparison.Ordinal) &&
+            string.Equals(Description, other.Description, StringComparison.Ordinal);
     }
 }
 

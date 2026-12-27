@@ -124,14 +124,25 @@
                     <DataTemplate x:DataType="graph:ExecutionTaskTableRow">
                         <Border Classes="task-row" Height="31">
                             <Grid ColumnDefinitions="2*,3*">
-                                <!-- A transparent background makes the full title area clickable, not only the text. -->
-                                <Border Background="Transparent" PointerPressed="RowTitle_PointerPressed">
+                                <!-- A transparent background makes the full title area respond to the pointer, not only the text. -->
+                                <Border Background="Transparent"
+                                        PointerPressed="RowTitle_PointerPressed"
+                                        ToolTip.ToolTipOpening="RowTitle_ToolTipOpening">
+                                    <ToolTip.Tip>
+                                        <ToolTip Classes="task-description">
+                                            <StackPanel Spacing="4">
+                                                <!-- The opening handler shows the title only when the row cuts it off. -->
+                                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                                                <TextBlock Text="{Binding Description}"
+                                                           IsVisible="{Binding Description, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                            </StackPanel>
+                                        </ToolTip>
+                                    </ToolTip.Tip>
                                     <TextBlock Text="{Binding Title}"
                                                Classes="soft"
                                                Margin="{Binding Depth, Converter={StaticResource DepthToIndentConverter}}"
                                                VerticalAlignment="Center"
-                                               TextTrimming="CharacterEllipsis"
-                                               ToolTip.Tip="{Binding Title}" />
+                                               TextTrimming="CharacterEllipsis" />
                                 </Border>
                                 <ItemsControl Grid.Column="1"
                                               ItemsSource="{Binding Cells}"

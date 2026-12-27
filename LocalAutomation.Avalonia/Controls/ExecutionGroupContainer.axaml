@@ -127,17 +127,8 @@
                 VerticalAlignment="Top">
             <!-- Scope the tooltip to the header hit target so hovering the container body does not trigger it. -->
             <ToolTip.Tip>
-                <ToolTip Background="#12171D"
-                         BorderBrush="#33414F"
-                         BorderThickness="1"
-                         Padding="10,8"
-                         MaxWidth="320"
-                         IsOpen="False">
-                    <TextBlock Text="{Binding Task.Description}"
-                               TextWrapping="Wrap"
-                               Foreground="#D5DEE7"
-                               FontSize="12"
-                               LineHeight="16" />
+                <ToolTip Classes="task-description">
+                    <TextBlock Text="{Binding Task.Description}" />
                 </ToolTip>
             </ToolTip.Tip>
             <Border x:Name="HeaderShell"

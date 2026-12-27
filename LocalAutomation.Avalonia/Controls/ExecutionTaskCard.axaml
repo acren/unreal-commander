@@ -182,17 +182,8 @@
 
         <!-- Keep the tooltip markup declarative with the task-card visuals instead of constructing it in canvas code. -->
         <ToolTip.Tip>
-            <ToolTip Background="#12171D"
-                     BorderBrush="#33414F"
-                     BorderThickness="1"
-                     Padding="10,8"
-                     MaxWidth="320"
-                     IsOpen="False">
-                <TextBlock Text="{Binding Task.Description}"
-                           TextWrapping="Wrap"
-                           Foreground="#D5DEE7"
-                           FontSize="12"
-                           LineHeight="16" />
+            <ToolTip Classes="task-description">
+                <TextBlock Text="{Binding Task.Description}" />
             </ToolTip>
         </ToolTip.Tip>
     </Grid>

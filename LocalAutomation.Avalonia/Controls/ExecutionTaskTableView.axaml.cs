@@ -122,6 +122,20 @@ public partial class ExecutionTaskTableView : UserControl
     }
 
     /// <summary>
+    /// Adds the title to the description tooltip only when the row cuts it off, and keeps an empty tooltip closed.
+    /// </summary>
+    private void RowTitle_ToolTipOpening(object? sender, CancelRoutedEventArgs e)
+    {
+        Border titleArea = (Border)sender!;
+        bool isTitleCutOff = ((TextBlock)titleArea.Child!).TextLayout.TextLines.Any(line => line.HasCollapsed);
+        StackPanel tooltipContent = (StackPanel)((ToolTip)ToolTip.GetTip(titleArea)!).Content!;
+        tooltipContent.Children[0].IsVisible = isTitleCutOff;
+
+        string description = ((ExecutionTaskTableRow)titleArea.DataContext!).Description;
+        e.Cancel = !isTitleCutOff && string.IsNullOrEmpty(description);
+    }
+
+    /// <summary>
     /// Requests the warning filter for the clicked task through the event that all metric badges share.
     /// </summary>
     private void WarningCount_Click(object? sender, RoutedEventArgs e)

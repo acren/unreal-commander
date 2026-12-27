@@ -463,6 +463,20 @@
             <Setter Property="StrokeThickness" Value="1.2" />
             <Setter Property="Stroke" Value="{Binding $parent[RadioButton].Foreground}" />
         </Style>
+        <!-- The graph and the task table describe a task with the same tooltip. -->
+        <Style Selector="ToolTip.task-description">
+            <Setter Property="Background" Value="#12171D" />
+            <Setter Property="BorderBrush" Value="#33414F" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,8" />
+            <Setter Property="MaxWidth" Value="320" />
+        </Style>
+        <Style Selector="ToolTip.task-description TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="Foreground" Value="#D5DEE7" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="LineHeight" Value="16" />
+        </Style>
         <Style Selector="Border.runtime-status-dot">
             <Setter Property="Background" Value="{DynamicResource GraphiteTextMutedBrush}" />
             <Setter Property="BoxShadow" Value="0 0 0 0 Transparent" />
