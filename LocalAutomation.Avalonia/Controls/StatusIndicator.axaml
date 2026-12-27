@@ -53,7 +53,7 @@
         <Style Selector="TextBlock.status-indicator-label.running">
             <Setter Property="Foreground" Value="{DynamicResource ExecutionStatusRunningBrush}" />
         </Style>
-        <Style Selector="TextBlock.status-indicator-label.succeeded">
+        <Style Selector="TextBlock.status-indicator-label.completed">
             <Setter Property="Foreground" Value="{DynamicResource ExecutionStatusCompletedBrush}" />
         </Style>
         <Style Selector="TextBlock.status-indicator-label.failed">

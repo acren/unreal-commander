@@ -8,7 +8,6 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
-using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using Avalonia.Threading;
@@ -38,10 +37,6 @@ public partial class ExecutionGraphCanvas : UserControl
     private const double EdgeHitThickness = 10;
     private const int ReconciliationInstrumentationInterval = 10;
 
-    private Canvas? _structureCanvas;
-    private Canvas? _taskCanvas;
-    private Border? _viewportHost;
-    private Border? _graphContentRoot;
     private ExecutionGraphViewModel? _observedGraph;
     private readonly Dictionary<RuntimeExecutionTaskId, ExecutionGroupContainer> _renderedGroupControls = new();
     private readonly Dictionary<RuntimeExecutionTaskId, ExecutionTaskCard> _renderedTaskControls = new();
@@ -58,19 +53,9 @@ public partial class ExecutionGraphCanvas : UserControl
     // The graph stays fitted to the viewport until the user pans, zooms, or navigates to a task.
     private bool _isViewportUserControlled;
     private int _reconciliationCount;
-    private NodeWidthUpdatePhase _nodeWidthUpdatePhase;
+    // True from the first queued intrinsic width until the graph relayout has applied the whole coalesced batch.
+    private bool _isNodeWidthFlushPending;
     private ExecutionGraphNodeContextMenuController? _nodeContextMenuController;
-
-    /// <summary>
-    /// Represents the lifecycle of one coalesced batch of intrinsic-width updates flowing from visible node controls back
-    /// into graph relayout.
-    /// </summary>
-    private enum NodeWidthUpdatePhase
-    {
-        Idle,
-        Scheduled,
-        Applying
-    }
 
     /// <summary>
     /// Initializes the execution graph canvas.
@@ -79,7 +64,11 @@ public partial class ExecutionGraphCanvas : UserControl
     {
         InitializeComponent();
         DataContextChanged += HandleDataContextChanged;
-        AttachedToVisualTree += HandleAttachedToVisualTree;
+
+        /* A pending fit needs a real viewport size. Retry it when the control joins layout and when the viewport gets a
+           size after graph content has already rendered. */
+        ViewportHost.SizeChanged += (_, _) => ApplyPendingViewportAdjustment();
+        AttachedToVisualTree += (_, _) => ApplyPendingViewportAdjustment();
     }
 
     /// <summary>
@@ -98,8 +87,8 @@ public partial class ExecutionGraphCanvas : UserControl
             throw new InvalidOperationException($"{nameof(ExecutionGraphCanvas)} accepts one {nameof(ExecutionGraphNodeContextMenuController)} for its lifetime.");
         }
 
+        // No node control can exist yet, because each control needs this controller when it is created.
         _nodeContextMenuController = nodeContextMenuController;
-        BindNodeContextMenusToRetainedControls();
     }
 
     /// <summary>
@@ -153,25 +142,22 @@ public partial class ExecutionGraphCanvas : UserControl
     /// </summary>
     private void ViewportHost_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (_viewportHost == null)
-        {
-            return;
-        }
-
-        PointerPoint point = e.GetCurrentPoint(_viewportHost);
+        PointerPoint point = e.GetCurrentPoint(ViewportHost);
         if (!point.Properties.IsLeftButtonPressed)
         {
             return;
         }
 
-        if (e.Source is Control sourceControl && IsNodeInteractionSource(sourceControl))
+        // A press that starts from a rendered node control keeps its click selection and must not start a pan.
+        if (e.Source is Control sourceControl &&
+            sourceControl.GetSelfAndVisualAncestors().OfType<Control>().Any(control => control.Classes.Contains("graph-interactive")))
         {
             return;
         }
 
         _isPanning = true;
         _lastPanPoint = point.Position;
-        e.Pointer.Capture(_viewportHost);
+        e.Pointer.Capture(ViewportHost);
         e.Handled = true;
     }
 
@@ -180,12 +166,12 @@ public partial class ExecutionGraphCanvas : UserControl
     /// </summary>
     private void ViewportHost_PointerMoved(object? sender, PointerEventArgs e)
     {
-        if (!_isPanning || _viewportHost == null)
+        if (!_isPanning)
         {
             return;
         }
 
-        Point currentPoint = e.GetPosition(_viewportHost);
+        Point currentPoint = e.GetPosition(ViewportHost);
         Vector delta = currentPoint - _lastPanPoint;
         _lastPanPoint = currentPoint;
         _panX += delta.X;
@@ -216,13 +202,9 @@ public partial class ExecutionGraphCanvas : UserControl
     /// </summary>
     private void ViewportHost_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
     {
-        if (_viewportHost == null || _graphContentRoot == null)
-        {
-            return;
-        }
-
-        Point pointerPosition = e.GetPosition(_viewportHost);
-        Point worldPoint = ViewportToWorld(pointerPosition);
+        // The graph position under the pointer must stay under the pointer after the zoom.
+        Point pointerPosition = e.GetPosition(ViewportHost);
+        Point worldPoint = new((pointerPosition.X - _panX) / _zoom, (pointerPosition.Y - _panY) / _zoom);
         double zoomFactor = e.Delta.Y >= 0 ? ZoomStep : 1.0 / ZoomStep;
         double newZoom = Math.Clamp(_zoom * zoomFactor, MinZoom, MaxZoom);
         if (Math.Abs(newZoom - _zoom) < 0.0001)
@@ -236,22 +218,6 @@ public partial class ExecutionGraphCanvas : UserControl
         _isViewportUserControlled = true;
         ApplyViewportTransform();
         e.Handled = true;
-    }
-
-    /// <summary>
-    /// Loads the compiled Avalonia markup for the graph canvas.
-    /// </summary>
-    private void InitializeComponent()
-    {
-        AvaloniaXamlLoader.Load(this);
-        _viewportHost = this.FindControl<Border>("ViewportHost");
-        _graphContentRoot = this.FindControl<Border>("GraphContentRoot");
-        _structureCanvas = this.FindControl<Canvas>("StructureCanvas");
-        _taskCanvas = this.FindControl<Canvas>("TaskCanvas");
-        if (_viewportHost != null)
-        {
-            _viewportHost.SizeChanged += HandleViewportHostSizeChanged;
-        }
     }
 
     /// <summary>
@@ -274,7 +240,7 @@ public partial class ExecutionGraphCanvas : UserControl
 
         _observedGraph = DataContext as ExecutionGraphViewModel;
         _pendingNodeWidthUpdates.Clear();
-        _nodeWidthUpdatePhase = NodeWidthUpdatePhase.Idle;
+        _isNodeWidthFlushPending = false;
         activity.SetTag("graph.present", _observedGraph != null);
         if (_observedGraph != null)
         {
@@ -293,27 +259,11 @@ public partial class ExecutionGraphCanvas : UserControl
             RenderGraph();
         }
 
-        if (_viewportHost != null && _viewportHost.Bounds.Width > 0 && _viewportHost.Bounds.Height > 0)
+        if (ViewportHost.Bounds.Width > 0 && ViewportHost.Bounds.Height > 0)
         {
             using PerformanceActivityScope postViewportAdjustmentActivity = PerformanceTelemetry.StartActivity("ExecutionGraphCanvas.HandleDataContextChanged.PostViewportAdjustment");
             Dispatcher.UIThread.Post(ApplyPendingViewportAdjustment, DispatcherPriority.Render);
         }
-    }
-
-    /// <summary>
-    /// Applies the deferred first-fit pass once the control is attached and participating in layout.
-    /// </summary>
-    private void HandleAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
-    {
-        ApplyPendingViewportAdjustment();
-    }
-
-    /// <summary>
-    /// Retries the initial fit when the viewport receives its first real size after graph content has already rendered.
-    /// </summary>
-    private void HandleViewportHostSizeChanged(object? sender, SizeChangedEventArgs e)
-    {
-        ApplyPendingViewportAdjustment();
     }
 
     /// <summary>
@@ -407,21 +357,21 @@ public partial class ExecutionGraphCanvas : UserControl
     {
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionGraphCanvas.RenderGraph");
 
-        if (!TryGetGraphSurfaces(out GraphSurfaces surfaces))
+        if (_observedGraph is not { } graph)
         {
-            activity.SetTag("render.skipped", _observedGraph == null ? "MissingGraph" : "MissingCanvas");
+            activity.SetTag("render.skipped", "MissingGraph");
             return;
         }
 
-        int groupCount = surfaces.Graph.Nodes.Count(node => node.IsContainer);
-        int leafCount = surfaces.Graph.Nodes.Count - groupCount;
+        int groupCount = graph.Nodes.Count(node => node.IsContainer);
+        int leafCount = graph.Nodes.Count - groupCount;
         activity.SetTag("group.count", groupCount)
             .SetTag("leaf.count", leafCount)
-            .SetTag("edge.count", surfaces.Graph.Edges.Count);
+            .SetTag("edge.count", graph.Edges.Count);
 
         using (PerformanceActivityScope reconcileActivity = PerformanceTelemetry.StartActivity("ExecutionGraphCanvas.ReconcileVisibleGraphLayers"))
         {
-            ReconcileVisibleGraphLayers(surfaces.Graph, activity, reconcileActivity);
+            ReconcileVisibleGraphLayers(graph, activity, reconcileActivity);
         }
 
         using (PerformanceActivityScope transformActivity = PerformanceTelemetry.StartActivity("ExecutionGraphCanvas.ApplyViewportTransform"))
@@ -432,7 +382,7 @@ public partial class ExecutionGraphCanvas : UserControl
                 .SetTag("pan.y", _panY.ToString("0.###"));
         }
 
-        activity.SetTag("render.child.count", surfaces.StructureCanvas.Children.Count + surfaces.TaskCanvas.Children.Count);
+        activity.SetTag("render.child.count", StructureCanvas.Children.Count + TaskCanvas.Children.Count);
 
         using (PerformanceActivityScope viewportAdjustmentActivity = PerformanceTelemetry.StartActivity("ExecutionGraphCanvas.ApplyPendingViewportAdjustment"))
         {
@@ -459,13 +409,13 @@ public partial class ExecutionGraphCanvas : UserControl
 
         _pendingNodeWidthUpdates[taskId] = intrinsicWidth;
         activity.SetTag("pending.node.width.count", _pendingNodeWidthUpdates.Count)
-            .SetTag("flush.already.pending", _nodeWidthUpdatePhase != NodeWidthUpdatePhase.Idle);
-        if (_nodeWidthUpdatePhase != NodeWidthUpdatePhase.Idle)
+            .SetTag("flush.already.pending", _isNodeWidthFlushPending);
+        if (_isNodeWidthFlushPending)
         {
             return;
         }
 
-        _nodeWidthUpdatePhase = NodeWidthUpdatePhase.Scheduled;
+        _isNodeWidthFlushPending = true;
         Dispatcher.UIThread.Post(FlushPendingNodeWidthUpdates, DispatcherPriority.Background);
     }
 
@@ -477,18 +427,15 @@ public partial class ExecutionGraphCanvas : UserControl
     {
         if (_observedGraph == null || _pendingNodeWidthUpdates.Count == 0)
         {
-            _nodeWidthUpdatePhase = NodeWidthUpdatePhase.Idle;
+            _isNodeWidthFlushPending = false;
             return;
         }
 
         if (_observedGraph.IsUpdatingGraph)
         {
-            _nodeWidthUpdatePhase = NodeWidthUpdatePhase.Scheduled;
             Dispatcher.UIThread.Post(FlushPendingNodeWidthUpdates, DispatcherPriority.Background);
             return;
         }
-
-        _nodeWidthUpdatePhase = NodeWidthUpdatePhase.Applying;
 
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionGraphCanvas.FlushPendingNodeWidthUpdates")
             .SetTag("pending.node.width.count", _pendingNodeWidthUpdates.Count);
@@ -521,14 +468,11 @@ public partial class ExecutionGraphCanvas : UserControl
         finally
         {
             _suppressGraphNotifications = false;
-            if (_pendingNodeWidthUpdates.Count > 0)
+            // Widths that arrived while this batch was applied need a flush of their own.
+            _isNodeWidthFlushPending = _pendingNodeWidthUpdates.Count > 0;
+            if (_isNodeWidthFlushPending)
             {
-                _nodeWidthUpdatePhase = NodeWidthUpdatePhase.Scheduled;
                 Dispatcher.UIThread.Post(FlushPendingNodeWidthUpdates, DispatcherPriority.Background);
-            }
-            else
-            {
-                _nodeWidthUpdatePhase = NodeWidthUpdatePhase.Idle;
             }
         }
     }
@@ -547,17 +491,39 @@ public partial class ExecutionGraphCanvas : UserControl
                 .SetTag("edge.count", graph.Edges.Count)
             : default;
 
-        (int retainedCount, int createdCount, int removedCount, int recreatedForRoleChangeCount) groupStats;
+        NodeLayerStats groupStats;
         using (PerformanceActivityScope groupActivity = PerformanceTelemetry.StartActivity("ExecutionGraphCanvas.ReconcileGroupControls"))
         {
-            groupStats = ReconcileGroupControls(graph);
+            List<ExecutionNodeViewModel> groups = graph.Nodes.Where(node => node.IsContainer).OrderByDescending(node => node.Width * node.Height).ToList();
+            groupStats = ReconcileNodeLayer(
+                groups,
+                _renderedGroupControls,
+                StructureCanvas,
+                _renderedTaskControls,
+                TaskCanvas,
+                static (container, group) =>
+                {
+                    container.GroupWidth = group.Width;
+                    container.GroupHeight = group.Height;
+                    container.HeaderHeight = ExecutionGraphLayoutSettings.GroupHeaderHeight;
+                });
             SetReconciliationTags(groupActivity, prefix: "group", groupStats);
         }
 
-        (int retainedCount, int createdCount, int removedCount, int recreatedForRoleChangeCount) taskStats;
+        /* Leaf task cards do not visually stack on top of each other the way nested group containers do, so preserving
+           exact child order in the task layer only creates expensive detach/re-add churn without changing what the user
+           sees. Keep cards mounted in their existing order and only add/remove cards when the visible leaf set changes. */
+        NodeLayerStats taskStats;
         using (PerformanceActivityScope taskActivity = PerformanceTelemetry.StartActivity("ExecutionGraphCanvas.ReconcileTaskControls"))
         {
-            taskStats = ReconcileTaskControls(graph);
+            List<ExecutionNodeViewModel> leaves = graph.Nodes.Where(node => !node.IsContainer).ToList();
+            taskStats = ReconcileNodeLayer(
+                leaves,
+                _renderedTaskControls,
+                TaskCanvas,
+                _renderedGroupControls,
+                StructureCanvas,
+                static (card, leaf) => card.CardHeight = leaf.Height);
             SetReconciliationTags(taskActivity, prefix: "task", taskStats);
         }
 
@@ -574,193 +540,87 @@ public partial class ExecutionGraphCanvas : UserControl
     }
 
     /// <summary>
-    /// Reconciles retained group-container controls for nodes that currently act as containers.
+    /// Makes one layer show exactly the given nodes. Existing controls are updated in place, missing controls are created,
+    /// and controls that the other layer still holds for these nodes are removed because the node changed its role.
     /// </summary>
-    private (int retainedCount, int createdCount, int removedCount, int recreatedForRoleChangeCount) ReconcileGroupControls(ExecutionGraphViewModel graph)
+    private NodeLayerStats ReconcileNodeLayer<TControl, TOtherControl>(
+        List<ExecutionNodeViewModel> nodes,
+        Dictionary<RuntimeExecutionTaskId, TControl> renderedControls,
+        Canvas canvas,
+        Dictionary<RuntimeExecutionTaskId, TOtherControl> otherRenderedControls,
+        Canvas otherCanvas,
+        Action<TControl, ExecutionNodeViewModel> applySize)
+        where TControl : ExecutionGraphNodeControlBase, new()
+        where TOtherControl : ExecutionGraphNodeControlBase
     {
-        if (_structureCanvas == null)
-        {
-            return default;
-        }
-
-        List<ExecutionNodeViewModel> groups = graph.Nodes.Where(node => node.IsContainer).OrderByDescending(node => node.Width * node.Height).ToList();
-        HashSet<RuntimeExecutionTaskId> groupIds = groups.Select(group => group.Id).ToHashSet();
-        int removedCount = RemoveStaleGroups(groupIds);
-        int recreatedForRoleChangeCount = RemoveStaleTasksFor(groups);
-        (int retainedCount, int createdCount) = ReconcileGroups(groups);
-        return (retainedCount, createdCount, removedCount, recreatedForRoleChangeCount);
-    }
-
-    /// <summary>
-    /// Reconciles retained task-card controls for nodes that currently render as leaves.
-    /// </summary>
-    private (int retainedCount, int createdCount, int removedCount, int recreatedForRoleChangeCount) ReconcileTaskControls(ExecutionGraphViewModel graph)
-    {
-        if (_taskCanvas == null)
-        {
-            return default;
-        }
-
-        List<ExecutionNodeViewModel> leaves = graph.Nodes.Where(node => !node.IsContainer).ToList();
-        HashSet<RuntimeExecutionTaskId> leafIds = leaves.Select(node => node.Id).ToHashSet();
-        int removedCount = RemoveStaleTasks(leafIds);
-        int recreatedForRoleChangeCount = RemoveStaleGroupsFor(leaves);
-        (int retainedCount, int createdCount) = ReconcileTasks(leaves);
-
-        /* Leaf task cards do not visually stack on top of each other the way nested group containers do, so preserving
-           exact child order in the task layer only creates expensive detach/re-add churn without changing what the user
-           sees. Keep cards mounted in their existing order and only add/remove cards when the visible leaf set changes. */
-        return (retainedCount, createdCount, removedCount, recreatedForRoleChangeCount);
-    }
-
-    /// <summary>
-    /// Removes retained group controls that no longer exist in the current visible group set.
-    /// </summary>
-    private int RemoveStaleGroups(HashSet<RuntimeExecutionTaskId> activeGroupIds)
-    {
-        int removedCount = 0;
-        foreach ((RuntimeExecutionTaskId taskId, ExecutionGroupContainer groupControl) in _renderedGroupControls.ToList())
-        {
-            if (activeGroupIds.Contains(taskId))
-            {
-                continue;
-            }
-
-            DetachIntrinsicWidthObserver(groupControl);
-            _structureCanvas!.Children.Remove(groupControl);
-            _renderedGroupControls.Remove(taskId);
-            removedCount++;
-        }
-
-        return removedCount;
-    }
-
-    /// <summary>
-    /// Removes retained task-card controls that no longer exist in the current visible leaf set.
-    /// </summary>
-    private int RemoveStaleTasks(HashSet<RuntimeExecutionTaskId> activeLeafIds)
-    {
-        int removedCount = 0;
-        foreach ((RuntimeExecutionTaskId taskId, ExecutionTaskCard taskControl) in _renderedTaskControls.ToList())
-        {
-            if (activeLeafIds.Contains(taskId))
-            {
-                continue;
-            }
-
-            DetachIntrinsicWidthObserver(taskControl);
-            _taskCanvas!.Children.Remove(taskControl);
-            _renderedTaskControls.Remove(taskId);
-            removedCount++;
-        }
-
-        return removedCount;
-    }
-
-    /// <summary>
-    /// Removes task-card controls for nodes that now render as groups so the group path can recreate the right control kind.
-    /// </summary>
-    private int RemoveStaleTasksFor(IEnumerable<ExecutionNodeViewModel> groups)
-    {
-        int recreatedForRoleChangeCount = 0;
-        foreach (ExecutionNodeViewModel group in groups)
-        {
-            if (!_renderedTaskControls.Remove(group.Id, out ExecutionTaskCard? staleTaskControl))
-            {
-                continue;
-            }
-
-            DetachIntrinsicWidthObserver(staleTaskControl);
-            _taskCanvas?.Children.Remove(staleTaskControl);
-            recreatedForRoleChangeCount++;
-        }
-
-        return recreatedForRoleChangeCount;
-    }
-
-    /// <summary>
-    /// Removes group controls for nodes that now render as leaves so the leaf path can recreate the right control kind.
-    /// </summary>
-    private int RemoveStaleGroupsFor(IEnumerable<ExecutionNodeViewModel> leaves)
-    {
-        int recreatedForRoleChangeCount = 0;
-        foreach (ExecutionNodeViewModel leaf in leaves)
-        {
-            if (!_renderedGroupControls.Remove(leaf.Id, out ExecutionGroupContainer? staleGroupControl))
-            {
-                continue;
-            }
-
-            DetachIntrinsicWidthObserver(staleGroupControl);
-            _structureCanvas?.Children.Remove(staleGroupControl);
-            recreatedForRoleChangeCount++;
-        }
-
-        return recreatedForRoleChangeCount;
-    }
-
-    /// <summary>
-    /// Retains or creates the visible group controls for the current graph snapshot.
-    /// </summary>
-    private (int retainedCount, int createdCount) ReconcileGroups(IEnumerable<ExecutionNodeViewModel> groups)
-    {
-        int retainedCount = 0;
+        HashSet<RuntimeExecutionTaskId> nodeIds = nodes.Select(node => node.Id).ToHashSet();
+        int removedCount = RemoveControls(renderedControls, canvas, taskId => !nodeIds.Contains(taskId));
+        int recreatedForRoleChangeCount = RemoveControls(otherRenderedControls, otherCanvas, nodeIds.Contains);
         int createdCount = 0;
-        foreach (ExecutionNodeViewModel group in groups)
+        foreach (ExecutionNodeViewModel node in nodes)
         {
-            if (_renderedGroupControls.TryGetValue(group.Id, out ExecutionGroupContainer? existingGroupControl))
+            bool isRetained = renderedControls.TryGetValue(node.Id, out TControl? control);
+            control ??= new TControl();
+            control.DataContext = node;
+            applySize(control, node);
+            Canvas.SetLeft(control, node.X);
+            Canvas.SetTop(control, node.Y);
+            if (isRetained)
             {
-                UpdateGroupControl(existingGroupControl, group);
-                retainedCount++;
                 continue;
             }
 
-            ExecutionGroupContainer groupControl = CreateGroupControl(group);
-            _renderedGroupControls[group.Id] = groupControl;
-            _structureCanvas!.Children.Add(groupControl);
+            // Observe the width only after the first values are set, so that only real content changes cause a relayout.
+            control.Invoked += ExecutionNode_Click;
+            BindNodeContextMenu(control);
+            ((INotifyPropertyChanged)control).PropertyChanged += HandleIntrinsicWidthChanged;
+            renderedControls[node.Id] = control;
+            canvas.Children.Add(control);
             createdCount++;
         }
 
-        return (retainedCount, createdCount);
+        return new NodeLayerStats(nodes.Count - createdCount, createdCount, removedCount, recreatedForRoleChangeCount);
     }
 
     /// <summary>
-    /// Retains or creates the visible task-card controls for the current graph snapshot.
+    /// Removes the retained controls of all matching tasks, together with their width observers, and returns their count.
     /// </summary>
-    private (int retainedCount, int createdCount) ReconcileTasks(IEnumerable<ExecutionNodeViewModel> leaves)
+    private int RemoveControls<TControl>(
+        Dictionary<RuntimeExecutionTaskId, TControl> renderedControls,
+        Canvas canvas,
+        Func<RuntimeExecutionTaskId, bool> shouldRemove)
+        where TControl : ExecutionGraphNodeControlBase
     {
-        int retainedCount = 0;
-        int createdCount = 0;
-        foreach (ExecutionNodeViewModel leaf in leaves)
+        List<RuntimeExecutionTaskId> removedIds = renderedControls.Keys.Where(shouldRemove).ToList();
+        foreach (RuntimeExecutionTaskId taskId in removedIds)
         {
-            if (_renderedTaskControls.TryGetValue(leaf.Id, out ExecutionTaskCard? existingTaskControl))
-            {
-                UpdateTaskControl(existingTaskControl, leaf);
-                retainedCount++;
-                continue;
-            }
-
-            ExecutionTaskCard taskControl = CreateTaskControl(leaf);
-            _renderedTaskControls[leaf.Id] = taskControl;
-            _taskCanvas!.Children.Add(taskControl);
-            createdCount++;
+            TControl control = renderedControls[taskId];
+            ((INotifyPropertyChanged)control).PropertyChanged -= HandleIntrinsicWidthChanged;
+            canvas.Children.Remove(control);
+            renderedControls.Remove(taskId);
         }
 
-        return (retainedCount, createdCount);
+        return removedIds.Count;
     }
+
+    /// <summary>
+    /// Carries the retained-control reconciliation counts of either the group layer or the task layer.
+    /// </summary>
+    private readonly record struct NodeLayerStats(
+        int RetainedCount,
+        int CreatedCount,
+        int RemovedCount,
+        int RecreatedForRoleChangeCount);
 
     /// <summary>
     /// Applies one common set of retained-control reconciliation tags for either the group layer or the task layer.
     /// </summary>
-    private static void SetReconciliationTags(
-        PerformanceActivityScope activity,
-        string prefix,
-        (int retainedCount, int createdCount, int removedCount, int recreatedForRoleChangeCount) stats)
+    private static void SetReconciliationTags(PerformanceActivityScope activity, string prefix, NodeLayerStats stats)
     {
-        activity.SetTag($"retained.{prefix}.count", stats.retainedCount)
-            .SetTag($"created.{prefix}.count", stats.createdCount)
-            .SetTag($"removed.{prefix}.count", stats.removedCount)
-            .SetTag($"recreated.{prefix}.kind_change.count", stats.recreatedForRoleChangeCount);
+        activity.SetTag($"retained.{prefix}.count", stats.RetainedCount)
+            .SetTag($"created.{prefix}.count", stats.CreatedCount)
+            .SetTag($"removed.{prefix}.count", stats.RemovedCount)
+            .SetTag($"recreated.{prefix}.kind_change.count", stats.RecreatedForRoleChangeCount);
     }
 
     /// <summary>
@@ -768,8 +628,8 @@ public partial class ExecutionGraphCanvas : UserControl
     /// </summary>
     private static void SetReconciliationSummaryTags(
         PerformanceActivityScope activity,
-        (int retainedCount, int createdCount, int removedCount, int recreatedForRoleChangeCount) groupStats,
-        (int retainedCount, int createdCount, int removedCount, int recreatedForRoleChangeCount) taskStats,
+        NodeLayerStats groupStats,
+        NodeLayerStats taskStats,
         EdgeLayerStats edgeStats)
     {
         SetReconciliationTags(activity, prefix: "group", groupStats);
@@ -786,7 +646,7 @@ public partial class ExecutionGraphCanvas : UserControl
             .SetTag("created.edge.count", stats.CreatedCount)
             .SetTag("removed.edge.count", stats.RemovedCount)
             .SetTag("logical.edge.count", stats.LogicalCount)
-            .SetTag("edge.path.count", stats.PathCount)
+            .SetTag("edge.path.count", stats.LogicalCount * 2)
             .SetTag("total.route.point.count", stats.TotalRoutePointCount)
             .SetTag("max.route.point.count", stats.MaxRoutePointCount)
             .SetTag("avg.route.point.count", stats.AverageRoutePointCount);
@@ -798,13 +658,7 @@ public partial class ExecutionGraphCanvas : UserControl
     /// </summary>
     private EdgeLayerStats ReconcileEdgeLayer(ExecutionGraphViewModel graph)
     {
-        if (_structureCanvas == null)
-        {
-            return default;
-        }
-
         List<ExecutionEdgeViewModel> edges = graph.Edges.ToList();
-        int logicalEdgeCount = edges.Count;
         int totalRoutePointCount = edges.Sum(edge => edge.RoutePointCount);
         int maxRoutePointCount = edges.Count == 0 ? 0 : edges.Max(edge => edge.RoutePointCount);
         HashSet<(RuntimeExecutionTaskId SourceId, RuntimeExecutionTaskId TargetId)> activeEdgeKeys = edges
@@ -822,18 +676,8 @@ public partial class ExecutionGraphCanvas : UserControl
             removeActivity.SetTag("removed.edge.count", removedCount);
         }
 
-        List<ExecutionEdgeViewModel> retainedEdges = new();
-        List<ExecutionEdgeViewModel> createdEdges = new();
-        foreach (ExecutionEdgeViewModel edge in edges)
-        {
-            if (_renderedEdges.ContainsKey(edge.EdgeKey))
-            {
-                retainedEdges.Add(edge);
-                continue;
-            }
-
-            createdEdges.Add(edge);
-        }
+        List<ExecutionEdgeViewModel> retainedEdges = edges.Where(edge => _renderedEdges.ContainsKey(edge.EdgeKey)).ToList();
+        List<ExecutionEdgeViewModel> createdEdges = edges.Where(edge => !_renderedEdges.ContainsKey(edge.EdgeKey)).ToList();
 
         /* Update retained edge visuals in place so steady-state width relayout spends time only on geometry refresh and
            z-order assignment instead of on tearing down and rebuilding every path control. */
@@ -843,7 +687,13 @@ public partial class ExecutionGraphCanvas : UserControl
                 .SetTag("edge.path.count", retainedEdges.Count * 2);
             foreach (ExecutionEdgeViewModel edge in retainedEdges)
             {
-                UpdateEdgeVisual(_renderedEdges[edge.EdgeKey], edge);
+                /* Measure the full retained-edge update boundary so traces can compare geometry creation with the later
+                   path property updates and task-status synchronization that happen on the same visual wrapper. */
+                using PerformanceActivityScope edgeActivity = PerformanceTelemetry.StartActivity("ExecutionGraphCanvas.UpdateEdgeVisual")
+                    .SetTag("source.id", edge.Source.Id.Value)
+                    .SetTag("target.id", edge.Target.Id.Value)
+                    .SetTag("route.point.count", edge.RoutePointCount);
+                _renderedEdges[edge.EdgeKey].Update(edge);
             }
         }
 
@@ -855,10 +705,11 @@ public partial class ExecutionGraphCanvas : UserControl
                 .SetTag("edge.path.count", createdEdges.Count * 2);
             foreach (ExecutionEdgeViewModel edge in createdEdges)
             {
-                RetainedEdgeVisual edgeVisual = CreateEdgeVisual(edge);
+                RetainedEdgeVisual edgeVisual = new();
+                edgeVisual.Update(edge);
                 _renderedEdges[edge.EdgeKey] = edgeVisual;
-                _structureCanvas.Children.Add(edgeVisual.VisiblePath);
-                _structureCanvas.Children.Add(edgeVisual.HoverTargetPath);
+                StructureCanvas.Children.Add(edgeVisual.VisiblePath);
+                StructureCanvas.Children.Add(edgeVisual.HoverTargetPath);
             }
         }
 
@@ -866,7 +717,7 @@ public partial class ExecutionGraphCanvas : UserControl
            hitch comes from retained-edge updates or from constraint-based z-index assignment across groups and edges. */
         using (PerformanceActivityScope zOrderActivity = PerformanceTelemetry.StartActivity("ExecutionGraphCanvas.ApplyStructureZOrder"))
         {
-            zOrderActivity.SetTag("logical.edge.count", logicalEdgeCount)
+            zOrderActivity.SetTag("logical.edge.count", edges.Count)
                 .SetTag("group.count", graph.StructureLayering.OrderedGroupIds.Count);
             ApplyStructureZOrder(graph);
         }
@@ -875,8 +726,7 @@ public partial class ExecutionGraphCanvas : UserControl
             retainedEdges.Count,
             createdEdges.Count,
             removedCount,
-            _renderedEdges.Count * 2,
-            logicalEdgeCount,
+            edges.Count,
             totalRoutePointCount,
             maxRoutePointCount);
     }
@@ -894,9 +744,9 @@ public partial class ExecutionGraphCanvas : UserControl
                 continue;
             }
 
-            edgeVisual.Dispose();
-            _structureCanvas!.Children.Remove(edgeVisual.VisiblePath);
-            _structureCanvas.Children.Remove(edgeVisual.HoverTargetPath);
+            edgeVisual.StopObservingTask();
+            StructureCanvas.Children.Remove(edgeVisual.VisiblePath);
+            StructureCanvas.Children.Remove(edgeVisual.HoverTargetPath);
             _renderedEdges.Remove(edgeKey);
             removedCount++;
         }
@@ -905,73 +755,30 @@ public partial class ExecutionGraphCanvas : UserControl
     }
 
     /// <summary>
-    /// Creates the visible edge path plus a transparent hover target that toggles the same visual path classes.
-    /// </summary>
-    private static RetainedEdgeVisual CreateEdgeVisual(ExecutionEdgeViewModel edge)
-    {
-        ShapePath visiblePath = new();
-
-        /* Semantic classes drive tinting from XAML, so the edge uses the same status language as the rest of the
-           execution graph without hard-coded color values in view models. */
-        visiblePath.Classes.Add("execution-edge");
-
-        ShapePath hoverTargetPath = new()
-        {
-            Stroke = Brushes.Transparent,
-            StrokeThickness = EdgeHitThickness,
-            IsHitTestVisible = true
-        };
-
-        /* The hover target shares the same geometry as the visible path but never paints anything, which makes the edge
-           easy to interact with while preserving the slimmer rendered line. */
-        RetainedEdgeVisual edgeVisual = new(visiblePath, hoverTargetPath);
-        edgeVisual.Update(edge);
-        return edgeVisual;
-    }
-
-    /// <summary>
-    /// Updates one retained edge visual from the latest edge view model and shared geometry.
-    /// </summary>
-    private static void UpdateEdgeVisual(RetainedEdgeVisual edgeVisual, ExecutionEdgeViewModel edge)
-    {
-        /* Measure the full retained-edge update boundary so traces can compare geometry creation with the later path
-           property updates and task-status synchronization that happen on the same visual wrapper. */
-        using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionGraphCanvas.UpdateEdgeVisual")
-            .SetTag("source.id", edge.Source.Id.Value)
-            .SetTag("target.id", edge.Target.Id.Value)
-            .SetTag("route.point.count", edge.RoutePointCount);
-        edgeVisual.Update(edge);
-    }
-
-    /// <summary>
     /// Applies one shared back-to-front ordering across groups and whole edges so disjoint unrelated groups can sit above
     /// or below a given dependency path without forcing segment-level clipping.
     /// </summary>
     private void ApplyStructureZOrder(ExecutionGraphViewModel graph)
     {
-        if (_structureCanvas == null)
-        {
-            return;
-        }
-
-        ExecutionGraphStructureLayeringSnapshot layering = graph.StructureLayering;
-        Dictionary<RuntimeExecutionTaskId, int> groupBaseZ = layering.OrderedGroupIds
-            .Select((groupId, index) => (groupId, index))
-            .ToDictionary(entry => entry.groupId, entry => entry.index * 2);
-
         /* Group containers keep their deterministic relative order, while each edge is placed into the highest valid slot
-           that still stays below unrelated crossed groups and above the groups that own one of its endpoints. */
+           that still stays below unrelated crossed groups and above the groups that own one of its endpoints. Groups use
+           only even values, so an edge always has a free slot between two groups. */
+        ExecutionGraphStructureLayeringSnapshot layering = graph.StructureLayering;
+        Dictionary<RuntimeExecutionTaskId, int> groupBaseZ = new();
         foreach (RuntimeExecutionTaskId groupId in layering.OrderedGroupIds)
         {
+            int groupZ = groupBaseZ.Count * 2;
+            groupBaseZ.Add(groupId, groupZ);
             if (_renderedGroupControls.TryGetValue(groupId, out ExecutionGroupContainer? control))
             {
-                control.ZIndex = groupBaseZ[groupId];
+                control.ZIndex = groupZ;
             }
         }
 
         foreach (ExecutionEdgeViewModel edge in graph.Edges)
         {
-            if (!layering.EdgeConstraints.TryGetValue((edge.Source.Id, edge.Target.Id), out ExecutionGraphEdgeLayeringConstraints? constraints))
+            if (!layering.EdgeConstraints.TryGetValue(edge.EdgeKey, out ExecutionGraphEdgeLayeringConstraints? constraints) ||
+                !_renderedEdges.TryGetValue(edge.EdgeKey, out RetainedEdgeVisual? edgeVisual))
             {
                 continue;
             }
@@ -994,11 +801,8 @@ public partial class ExecutionGraphCanvas : UserControl
                 }
             }
 
-            int resolvedEdgeZ = minimumEdgeZ <= maximumEdgeZ ? maximumEdgeZ : minimumEdgeZ;
-            if (_renderedEdges.TryGetValue(edge.EdgeKey, out RetainedEdgeVisual? edgeVisual) && edgeVisual != null)
-            {
-                edgeVisual.SetZIndex(resolvedEdgeZ);
-            }
+            // When both limits conflict, the edge must still stay above the groups that own its endpoints.
+            edgeVisual.SetZIndex(Math.Max(minimumEdgeZ, maximumEdgeZ));
         }
     }
 
@@ -1013,115 +817,11 @@ public partial class ExecutionGraphCanvas : UserControl
     }
 
     /// <summary>
-    /// Binds graph-node context menus to controls that already exist when the controller is supplied.
-    /// </summary>
-    private void BindNodeContextMenusToRetainedControls()
-    {
-        foreach (ExecutionGroupContainer container in _renderedGroupControls.Values)
-        {
-            BindNodeContextMenu(container);
-        }
-
-        foreach (ExecutionTaskCard card in _renderedTaskControls.Values)
-        {
-            BindNodeContextMenu(card);
-        }
-    }
-
-    /// <summary>
     /// Selects one node inside the current graph view model when the canvas is bound to a graph.
     /// </summary>
     private void SelectNode(ExecutionNodeViewModel node)
     {
-        if (DataContext is not ExecutionGraphViewModel graph)
-        {
-            return;
-        }
-
-        graph.SelectNode(node);
-    }
-
-    /// <summary>
-    /// Creates one XAML-backed group control and positions it on the graph canvas.
-    /// </summary>
-    private ExecutionGroupContainer CreateGroupControl(ExecutionNodeViewModel group)
-    {
-        ExecutionGroupContainer container = new()
-        {
-            GroupWidth = group.Width,
-            GroupHeight = group.Height,
-            HeaderHeight = ExecutionGraphLayoutSettings.GroupHeaderHeight,
-            DataContext = group,
-        };
-
-        container.Invoked += ExecutionNode_Click;
-        BindNodeContextMenu(container);
-        AttachIntrinsicWidthObserver(container);
-
-        Canvas.SetLeft(container, group.X);
-        Canvas.SetTop(container, group.Y);
-        return container;
-    }
-
-    /// <summary>
-    /// Updates a retained group control from the latest node bounds and view model instance.
-    /// </summary>
-    private static void UpdateGroupControl(ExecutionGroupContainer container, ExecutionNodeViewModel group)
-    {
-        container.DataContext = group;
-        container.GroupWidth = group.Width;
-        container.GroupHeight = group.Height;
-        container.HeaderHeight = ExecutionGraphLayoutSettings.GroupHeaderHeight;
-        Canvas.SetLeft(container, group.X);
-        Canvas.SetTop(container, group.Y);
-    }
-
-    /// <summary>
-    /// Creates one XAML-backed task-card control and positions it on the graph canvas.
-    /// </summary>
-    private ExecutionTaskCard CreateTaskControl(ExecutionNodeViewModel node)
-    {
-        ExecutionTaskCard card = new()
-        {
-            CardHeight = node.Height,
-            DataContext = node
-        };
-
-        card.Invoked += ExecutionNode_Click;
-        BindNodeContextMenu(card);
-        AttachIntrinsicWidthObserver(card);
-
-        Canvas.SetLeft(card, node.X);
-        Canvas.SetTop(card, node.Y);
-        return card;
-    }
-
-    /// <summary>
-    /// Updates a retained task-card control from the latest node bounds and view model instance.
-    /// </summary>
-    private static void UpdateTaskControl(ExecutionTaskCard card, ExecutionNodeViewModel node)
-    {
-        card.DataContext = node;
-        card.CardHeight = node.Height;
-        Canvas.SetLeft(card, node.X);
-        Canvas.SetTop(card, node.Y);
-    }
-
-    /// <summary>
-    /// Attaches one retained node control to its intrinsic-width property so the canvas can batch relayout from real
-    /// visible-content width changes.
-    /// </summary>
-    private void AttachIntrinsicWidthObserver(ExecutionGraphNodeControlBase control)
-    {
-        ((INotifyPropertyChanged)control).PropertyChanged += HandleIntrinsicWidthChanged;
-    }
-
-    /// <summary>
-    /// Removes the intrinsic-width observer for a retained node control leaving the visible layer.
-    /// </summary>
-    private void DetachIntrinsicWidthObserver(ExecutionGraphNodeControlBase control)
-    {
-        ((INotifyPropertyChanged)control).PropertyChanged -= HandleIntrinsicWidthChanged;
+        (DataContext as ExecutionGraphViewModel)?.SelectNode(node);
     }
 
     /// <summary>
@@ -1148,7 +848,6 @@ public partial class ExecutionGraphCanvas : UserControl
         int RetainedCount,
         int CreatedCount,
         int RemovedCount,
-        int PathCount,
         int LogicalCount,
         int TotalRoutePointCount,
         int MaxRoutePointCount)
@@ -1162,43 +861,50 @@ public partial class ExecutionGraphCanvas : UserControl
     /// <summary>
     /// Owns the visible and hover path controls plus the target-task status subscription for one retained logical edge.
     /// </summary>
-    private sealed class RetainedEdgeVisual : IDisposable
+    private sealed class RetainedEdgeVisual
     {
         private IReadOnlyList<ExecutionGraphPoint>? _routePoints;
         private ExecutionTaskViewModel? _observedTask;
-        private PropertyChangedEventHandler? _taskStatusChangedHandler;
 
         /// <summary>
-        /// Creates one retained edge visual wrapper around the two path controls used for display and hit testing.
+        /// Prepares both paths and shows hover styling on the visible path while the pointer is on the hover target.
         /// </summary>
-        public RetainedEdgeVisual(ShapePath visiblePath, ShapePath hoverTargetPath)
+        public RetainedEdgeVisual()
         {
-            VisiblePath = visiblePath ?? throw new ArgumentNullException(nameof(visiblePath));
-            HoverTargetPath = hoverTargetPath ?? throw new ArgumentNullException(nameof(hoverTargetPath));
-            HoverTargetPath.PointerEntered += HandleHoverTargetPointerEntered;
-            HoverTargetPath.PointerExited += HandleHoverTargetPointerExited;
-            HoverTargetPath.DetachedFromVisualTree += HandleHoverTargetDetachedFromVisualTree;
+            /* Semantic classes drive tinting from XAML, so the edge uses the same status language as the rest of the
+               execution graph without hard-coded color values in view models. */
+            VisiblePath.Classes.Add("execution-edge");
+
+            // The handlers join only this edge's own two paths, so they need no removal when the edge leaves the canvas.
+            HoverTargetPath.PointerEntered += (_, _) => VisiblePath.Classes.Set("hover", true);
+            HoverTargetPath.PointerExited += (_, _) => VisiblePath.Classes.Set("hover", false);
+
+            // A canvas can leave the visual tree and return with the same paths, which must not keep an old hover state.
+            HoverTargetPath.DetachedFromVisualTree += (_, _) => VisiblePath.Classes.Set("hover", false);
         }
 
         /// <summary>
         /// Gets the painted edge stroke path.
         /// </summary>
-        public ShapePath VisiblePath { get; }
+        public ShapePath VisiblePath { get; } = new();
 
         /// <summary>
-        /// Gets the wider transparent hover target path that shares the same geometry.
+        /// Gets the wider transparent hover target path. It shares the same geometry as the visible path but never paints
+        /// anything, which makes the edge easy to interact with while preserving the slimmer rendered line.
         /// </summary>
-        public ShapePath HoverTargetPath { get; }
+        public ShapePath HoverTargetPath { get; } = new()
+        {
+            Stroke = Brushes.Transparent,
+            StrokeThickness = EdgeHitThickness,
+            IsHitTestVisible = true
+        };
 
         /// <summary>
         /// Updates the retained edge visual, replacing shared path geometry only when the ordered route changes.
         /// </summary>
         public void Update(ExecutionEdgeViewModel edge)
         {
-            if (edge == null)
-            {
-                throw new ArgumentNullException(nameof(edge));
-            }
+            ArgumentNullException.ThrowIfNull(edge);
 
             IReadOnlyList<ExecutionGraphPoint> routePoints = edge.RoutePoints;
             if (_routePoints == null || !_routePoints.SequenceEqual(routePoints))
@@ -1236,15 +942,15 @@ public partial class ExecutionGraphCanvas : UserControl
         }
 
         /// <summary>
-        /// Releases the target-task subscription and hover handlers before the retained edge leaves the visual tree.
+        /// Removes the current target-task subscription. The canvas must call this before it drops the edge, because the
+        /// task lives longer than the edge and would keep it alive.
         /// </summary>
-        public void Dispose()
+        public void StopObservingTask()
         {
-            HoverTargetPath.PointerEntered -= HandleHoverTargetPointerEntered;
-            HoverTargetPath.PointerExited -= HandleHoverTargetPointerExited;
-            HoverTargetPath.DetachedFromVisualTree -= HandleHoverTargetDetachedFromVisualTree;
-            VisiblePath.Classes.Set("hover", false);
-            DetachObservedTask();
+            if (_observedTask != null)
+            {
+                _observedTask.PropertyChanged -= HandleObservedTaskPropertyChanged;
+            }
         }
 
         /// <summary>
@@ -1252,32 +958,14 @@ public partial class ExecutionGraphCanvas : UserControl
         /// </summary>
         private void ObserveTargetTask(ExecutionTaskViewModel task)
         {
-            if (ReferenceEquals(_observedTask, task))
+            if (!ReferenceEquals(_observedTask, task))
             {
-                ApplyStatusClasses();
-                return;
+                StopObservingTask();
+                _observedTask = task;
+                _observedTask.PropertyChanged += HandleObservedTaskPropertyChanged;
             }
 
-            DetachObservedTask();
-            _observedTask = task;
-            _taskStatusChangedHandler = HandleObservedTaskPropertyChanged;
-            _observedTask.PropertyChanged += _taskStatusChangedHandler;
             ApplyStatusClasses();
-        }
-
-        /// <summary>
-        /// Removes the current target-task subscription when the retained edge changes identity or leaves the canvas.
-        /// </summary>
-        private void DetachObservedTask()
-        {
-            if (_observedTask == null || _taskStatusChangedHandler == null)
-            {
-                return;
-            }
-
-            _observedTask.PropertyChanged -= _taskStatusChangedHandler;
-            _observedTask = null;
-            _taskStatusChangedHandler = null;
         }
 
         /// <summary>
@@ -1297,36 +985,7 @@ public partial class ExecutionGraphCanvas : UserControl
         /// </summary>
         private void ApplyStatusClasses()
         {
-            if (_observedTask == null)
-            {
-                return;
-            }
-
-            ExecutionStatusClasses.ApplyStatusClasses(VisiblePath.Classes, _observedTask.DisplayStatus);
-        }
-
-        /// <summary>
-        /// Turns on the visible edge hover styling when the transparent hit target receives the pointer.
-        /// </summary>
-        private void HandleHoverTargetPointerEntered(object? sender, PointerEventArgs e)
-        {
-            VisiblePath.Classes.Set("hover", true);
-        }
-
-        /// <summary>
-        /// Clears the visible edge hover styling when the pointer leaves the transparent hit target.
-        /// </summary>
-        private void HandleHoverTargetPointerExited(object? sender, PointerEventArgs e)
-        {
-            VisiblePath.Classes.Set("hover", false);
-        }
-
-        /// <summary>
-        /// Clears hover styling when the hit target detaches so reused paths never keep stale hover state.
-        /// </summary>
-        private void HandleHoverTargetDetachedFromVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
-        {
-            VisiblePath.Classes.Set("hover", false);
+            ExecutionStatusClasses.ApplyStatusClasses(VisiblePath.Classes, _observedTask!.DisplayStatus);
         }
     }
 
@@ -1340,26 +999,11 @@ public partial class ExecutionGraphCanvas : UserControl
     }
 
     /// <summary>
-    /// Converts one viewport-space point into the graph's world-space coordinates.
-    /// </summary>
-    private Point ViewportToWorld(Point viewportPoint)
-    {
-        double worldX = (_zoom == 0) ? viewportPoint.X : (viewportPoint.X - _panX) / _zoom;
-        double worldY = (_zoom == 0) ? viewportPoint.Y : (viewportPoint.Y - _panY) / _zoom;
-        return new Point(worldX, worldY);
-    }
-
-    /// <summary>
     /// Applies the current pan and zoom values to the graph content root.
     /// </summary>
     private void ApplyViewportTransform()
     {
-        if (_graphContentRoot == null)
-        {
-            return;
-        }
-
-        TransformGroup transform = new()
+        GraphContentRoot.RenderTransform = new TransformGroup
         {
             Children =
             {
@@ -1367,7 +1011,6 @@ public partial class ExecutionGraphCanvas : UserControl
                 new TranslateTransform(_panX, _panY)
             }
         };
-        _graphContentRoot.RenderTransform = transform;
     }
 
     /// <summary>
@@ -1377,12 +1020,7 @@ public partial class ExecutionGraphCanvas : UserControl
     /// </summary>
     private void ApplyPendingViewportAdjustment()
     {
-        if (!_pendingViewportAdjustment)
-        {
-            return;
-        }
-
-        if (!TryGetViewportMetrics(out ViewportMetrics metrics))
+        if (!_pendingViewportAdjustment || !TryGetViewportMetrics(out ViewportMetrics metrics))
         {
             return;
         }
@@ -1418,23 +1056,10 @@ public partial class ExecutionGraphCanvas : UserControl
     /// </summary>
     private void NudgeGraphIntoViewIfNeeded(ViewportMetrics metrics)
     {
-        double graphWidth = metrics.GraphWidth * _zoom;
-        double graphHeight = metrics.GraphHeight * _zoom;
-        double graphLeft = _panX;
-        double graphTop = _panY;
-        double graphRight = graphLeft + graphWidth;
-        double graphBottom = graphTop + graphHeight;
-        double viewLeft = ViewportRecoveryMargin;
-        double viewTop = ViewportRecoveryMargin;
-        double viewRight = Math.Max(viewLeft, metrics.ViewportWidth - ViewportRecoveryMargin);
-        double viewBottom = Math.Max(viewTop, metrics.ViewportHeight - ViewportRecoveryMargin);
         /* Recover more than a token sliver of the graph so tab switches bring the content back into a comfortably
            visible working area rather than leaving it clinging to the viewport edge. */
-        double requiredVisibleWidth = Math.Min(graphWidth, Math.Max(220, (viewRight - viewLeft) * 0.35));
-        double requiredVisibleHeight = Math.Min(graphHeight, Math.Max(140, (viewBottom - viewTop) * 0.3));
-
-        double deltaX = CalculateRecoveryDelta(graphLeft, graphRight, viewLeft, viewRight, requiredVisibleWidth);
-        double deltaY = CalculateRecoveryDelta(graphTop, graphBottom, viewTop, viewBottom, requiredVisibleHeight);
+        double deltaX = CalculateRecoveryDelta(_panX, metrics.GraphWidth * _zoom, metrics.ViewportWidth, minimumVisible: 220, visibleShare: 0.35);
+        double deltaY = CalculateRecoveryDelta(_panY, metrics.GraphHeight * _zoom, metrics.ViewportHeight, minimumVisible: 140, visibleShare: 0.3);
 
         if (Math.Abs(deltaX) > 0.001 || Math.Abs(deltaY) > 0.001)
         {
@@ -1444,25 +1069,19 @@ public partial class ExecutionGraphCanvas : UserControl
     }
 
     /// <summary>
-    /// Calculates the smallest translation needed to ensure that at least the requested amount of one axis remains
-    /// visible inside the current viewport bounds.
+    /// Calculates the smallest translation of one axis that keeps enough of the graph visible inside the viewport margins:
+    /// the given share of the viewport, but at least the given minimum and at most the whole graph.
     /// </summary>
-    private static double CalculateRecoveryDelta(double graphStart, double graphEnd, double viewStart, double viewEnd, double requiredVisible)
+    private static double CalculateRecoveryDelta(double graphStart, double graphLength, double viewportLength, double minimumVisible, double visibleShare)
     {
+        double graphEnd = graphStart + graphLength;
+        double viewStart = ViewportRecoveryMargin;
+        double viewEnd = Math.Max(viewStart, viewportLength - ViewportRecoveryMargin);
+        double requiredVisible = Math.Min(graphLength, Math.Max(minimumVisible, (viewEnd - viewStart) * visibleShare));
         double overlap = Math.Min(graphEnd, viewEnd) - Math.Max(graphStart, viewStart);
         if (overlap >= requiredVisible)
         {
             return 0;
-        }
-
-        if (graphEnd <= viewStart)
-        {
-            return (viewStart + requiredVisible) - graphEnd;
-        }
-
-        if (graphStart >= viewEnd)
-        {
-            return (viewEnd - requiredVisible) - graphStart;
         }
 
         if (graphStart < viewStart)
@@ -1475,22 +1094,8 @@ public partial class ExecutionGraphCanvas : UserControl
             return (viewEnd - requiredVisible) - graphStart;
         }
 
+        // The whole graph is inside the margins, and only rounding made the overlap smaller than the graph.
         return 0;
-    }
-
-    /// <summary>
-    /// Returns the current graph and both visible canvas layers when the render surfaces are ready.
-    /// </summary>
-    private bool TryGetGraphSurfaces(out GraphSurfaces surfaces)
-    {
-        if (_observedGraph == null || _structureCanvas == null || _taskCanvas == null)
-        {
-            surfaces = default;
-            return false;
-        }
-
-        surfaces = new GraphSurfaces(_observedGraph, _structureCanvas, _taskCanvas);
-        return true;
     }
 
     /// <summary>
@@ -1499,23 +1104,19 @@ public partial class ExecutionGraphCanvas : UserControl
     private bool TryGetViewportMetrics(out ViewportMetrics metrics)
     {
         metrics = default;
-        if (_viewportHost == null || _observedGraph == null)
-        {
-            return false;
-        }
-
-        if (_viewportHost.Bounds.Width <= 0 || _viewportHost.Bounds.Height <= 0)
+        Size viewport = ViewportHost.Bounds.Size;
+        if (_observedGraph == null || viewport.Width <= 0 || viewport.Height <= 0)
         {
             return false;
         }
 
         metrics = new ViewportMetrics(
-            _viewportHost.Bounds.Width,
-            _viewportHost.Bounds.Height,
+            viewport.Width,
+            viewport.Height,
             Math.Max(1, _observedGraph.CanvasWidth),
             Math.Max(1, _observedGraph.CanvasHeight),
-            Math.Max(1, _viewportHost.Bounds.Width - (ViewportFitMargin * 2)),
-            Math.Max(1, _viewportHost.Bounds.Height - (ViewportFitMargin * 2)));
+            Math.Max(1, viewport.Width - (ViewportFitMargin * 2)),
+            Math.Max(1, viewport.Height - (ViewportFitMargin * 2)));
         return true;
     }
 
@@ -1529,35 +1130,4 @@ public partial class ExecutionGraphCanvas : UserControl
         double GraphHeight,
         double AvailableWidth,
         double AvailableHeight);
-
-    /// <summary>
-    /// Carries the current graph plus all visible render surfaces once their null checks have been validated together.
-    /// </summary>
-    private readonly record struct GraphSurfaces(
-        ExecutionGraphViewModel Graph,
-        Canvas StructureCanvas,
-        Canvas TaskCanvas);
-
-    /// <summary>
-    /// Returns whether the pointer press started from a rendered node control that should keep click-selection
-    /// behavior instead of initiating a pan gesture.
-    /// </summary>
-    private static bool IsNodeInteractionSource(Control sourceControl)
-    {
-        foreach (Visual visual in sourceControl.GetSelfAndVisualAncestors())
-        {
-            if (visual is not Control control)
-            {
-                continue;
-            }
-
-            if (control.Classes.Contains("graph-interactive"))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
 }

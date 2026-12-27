@@ -4,12 +4,12 @@ using Avalonia.Controls;
 namespace LocalAutomation.Avalonia.Controls;
 
 /// <summary>
-/// Hosts visible node content and exposes the child's unconstrained intrinsic size alongside the normal arranged layout
+/// Hosts visible node content and exposes the child's unconstrained intrinsic width alongside the normal arranged layout
 /// pass so parent controls can react to real XAML width changes without creating detached duplicate controls.
 /// </summary>
 public class IntrinsicSizeHost : Decorator
 {
-    private Size _intrinsicSize;
+    private double _intrinsicWidth;
 
     /// <summary>
     /// Identifies the most recent intrinsic width computed from the hosted content.
@@ -20,25 +20,16 @@ public class IntrinsicSizeHost : Decorator
             host => host.IntrinsicWidth);
 
     /// <summary>
-    /// Identifies the most recent intrinsic height computed from the hosted content.
-    /// </summary>
-    public static readonly DirectProperty<IntrinsicSizeHost, double> IntrinsicHeightProperty =
-        AvaloniaProperty.RegisterDirect<IntrinsicSizeHost, double>(
-            nameof(IntrinsicHeight),
-            host => host.IntrinsicHeight);
-
-    /// <summary>
     /// Gets the latest unconstrained intrinsic width reported by the hosted content.
     /// </summary>
-    public double IntrinsicWidth => _intrinsicSize.Width;
+    public double IntrinsicWidth
+    {
+        get => _intrinsicWidth;
+        private set => SetAndRaise(IntrinsicWidthProperty, ref _intrinsicWidth, value);
+    }
 
     /// <summary>
-    /// Gets the latest unconstrained intrinsic height reported by the hosted content.
-    /// </summary>
-    public double IntrinsicHeight => _intrinsicSize.Height;
-
-    /// <summary>
-    /// Measures the child twice: once unconstrained to capture its intrinsic desired size, then again with the real
+    /// Measures the child twice: once unconstrained to capture its intrinsic desired width, then again with the real
     /// available size so the visible control tree still participates in Avalonia layout normally.
     /// </summary>
     protected override Size MeasureOverride(Size availableSize)
@@ -49,15 +40,7 @@ public class IntrinsicSizeHost : Decorator
         }
 
         Child.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        Size intrinsicSize = Child.DesiredSize;
-        if (!intrinsicSize.Equals(_intrinsicSize))
-        {
-            Size previousIntrinsicSize = _intrinsicSize;
-            _intrinsicSize = intrinsicSize;
-            RaisePropertyChanged(IntrinsicWidthProperty, previousIntrinsicSize.Width, intrinsicSize.Width);
-            RaisePropertyChanged(IntrinsicHeightProperty, previousIntrinsicSize.Height, intrinsicSize.Height);
-        }
-
+        IntrinsicWidth = Child.DesiredSize.Width;
         Child.Measure(availableSize);
         return Child.DesiredSize;
     }

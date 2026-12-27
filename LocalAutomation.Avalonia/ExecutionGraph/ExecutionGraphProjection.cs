@@ -14,102 +14,22 @@ internal sealed class ExecutionGraphProjection
     /// <summary>
     /// Gets the empty projection used before a task snapshot has been loaded.
     /// </summary>
-    public static ExecutionGraphProjection Empty { get; } = new(
-        visibleTaskIds: Array.Empty<RuntimeExecutionTaskId>(),
-        rootTaskIds: Array.Empty<RuntimeExecutionTaskId>(),
-        rawTasksById: new Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTask>(),
-        childrenByParentId: new Dictionary<RuntimeExecutionTaskId, List<RuntimeExecutionTaskId>>(),
-        parentByTaskId: new Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId?>(),
-        visibleTaskIdByRawTaskId: new Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId>(),
-        ownedRawTaskIdsByVisibleNodeId: new Dictionary<RuntimeExecutionTaskId, List<RuntimeExecutionTaskId>>());
+    public static ExecutionGraphProjection Empty { get; } = new(Array.Empty<RuntimeExecutionTask>(), revealHiddenTasks: false);
 
-    private readonly HashSet<RuntimeExecutionTaskId> _visibleTaskIds;
-    private readonly Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTask> _rawTasksById;
-    private readonly Dictionary<RuntimeExecutionTaskId, List<RuntimeExecutionTaskId>> _childrenByParentId;
-    private readonly Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId> _visibleTaskIdByRawTaskId;
-    private readonly Dictionary<RuntimeExecutionTaskId, List<RuntimeExecutionTaskId>> _ownedRawTaskIdsByVisibleNodeId;
-    private readonly Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId[]> _visibleAncestorIdsByTaskId;
+    private readonly Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTask> _rawTasksById = new();
+    private readonly Dictionary<RuntimeExecutionTaskId, List<RuntimeExecutionTaskId>> _childrenByParentId = new();
+    private readonly Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId> _visibleTaskIdByRawTaskId = new();
+    private readonly Dictionary<RuntimeExecutionTaskId, List<RuntimeExecutionTaskId>> _ownedRawTaskIdsByVisibleNodeId = new();
+    // Has one entry for every visible task, so its keys also tell which tasks are visible.
+    private readonly Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId[]> _visibleAncestorIdsByTaskId = new();
 
     /// <summary>
     /// Creates one projection from the provided raw task snapshot and hidden-task visibility policy.
     /// </summary>
     public static ExecutionGraphProjection Create(IReadOnlyList<RuntimeExecutionTask> tasks, bool revealHiddenTasks)
     {
-        if (tasks == null)
-        {
-            throw new ArgumentNullException(nameof(tasks));
-        }
-
-        Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTask> rawTasksById = new();
-        Dictionary<RuntimeExecutionTaskId, List<RuntimeExecutionTaskId>> rawChildrenByParentId = new();
-        foreach (RuntimeExecutionTask task in tasks)
-        {
-            rawTasksById[task.Id] = task;
-            if (task.ParentId is not RuntimeExecutionTaskId parentId)
-            {
-                continue;
-            }
-
-            if (!rawChildrenByParentId.TryGetValue(parentId, out List<RuntimeExecutionTaskId>? childIds))
-            {
-                childIds = new List<RuntimeExecutionTaskId>();
-                rawChildrenByParentId[parentId] = childIds;
-            }
-
-            childIds.Add(task.Id);
-        }
-
-        List<RuntimeExecutionTaskId> visibleTaskIds = new();
-        Dictionary<RuntimeExecutionTaskId, List<RuntimeExecutionTaskId>> childrenByParentId = new();
-        Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId?> parentByTaskId = new();
-        List<RuntimeExecutionTaskId> rootTaskIds = new();
-        foreach (RuntimeExecutionTask task in tasks)
-        {
-            if (!ShouldRenderTask(task, revealHiddenTasks))
-            {
-                continue;
-            }
-
-            visibleTaskIds.Add(task.Id);
-            RuntimeExecutionTaskId? visibleParentId = FindVisibleParentId(task, rawTasksById, revealHiddenTasks);
-            parentByTaskId[task.Id] = visibleParentId;
-            if (visibleParentId is not RuntimeExecutionTaskId resolvedVisibleParentId)
-            {
-                rootTaskIds.Add(task.Id);
-                continue;
-            }
-
-            if (!childrenByParentId.TryGetValue(resolvedVisibleParentId, out List<RuntimeExecutionTaskId>? childIds))
-            {
-                childIds = new List<RuntimeExecutionTaskId>();
-                childrenByParentId[resolvedVisibleParentId] = childIds;
-            }
-
-            childIds.Add(task.Id);
-        }
-
-        Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId> visibleTaskIdByRawTaskId = new();
-        Dictionary<RuntimeExecutionTaskId, List<RuntimeExecutionTaskId>> ownedRawTaskIdsByVisibleNodeId = new();
-        HashSet<RuntimeExecutionTaskId> visibleTaskIdSet = visibleTaskIds.ToHashSet();
-        foreach (RuntimeExecutionTask rootTask in tasks.Where(task => task.ParentId == null))
-        {
-            MapRawTasksToVisibleOwners(
-                rootTask.Id,
-                currentVisibleOwnerId: null,
-                visibleTaskIdSet,
-                rawChildrenByParentId,
-                visibleTaskIdByRawTaskId,
-                ownedRawTaskIdsByVisibleNodeId);
-        }
-
-        return new ExecutionGraphProjection(
-            visibleTaskIds,
-            rootTaskIds,
-            rawTasksById,
-            childrenByParentId,
-            parentByTaskId,
-            visibleTaskIdByRawTaskId,
-            ownedRawTaskIdsByVisibleNodeId);
+        ArgumentNullException.ThrowIfNull(tasks);
+        return new ExecutionGraphProjection(tasks, revealHiddenTasks);
     }
 
     /// <summary>
@@ -127,7 +47,7 @@ internal sealed class ExecutionGraphProjection
     /// </summary>
     public bool HasVisibleTask(RuntimeExecutionTaskId taskId)
     {
-        return _visibleTaskIds.Contains(taskId);
+        return _visibleAncestorIdsByTaskId.ContainsKey(taskId);
     }
 
     /// <summary>
@@ -160,17 +80,7 @@ internal sealed class ExecutionGraphProjection
     /// </summary>
     public bool HasChildren(RuntimeExecutionTaskId taskId)
     {
-        return _childrenByParentId.TryGetValue(taskId, out List<RuntimeExecutionTaskId>? childIds) && childIds.Count > 0;
-    }
-
-    /// <summary>
-    /// Returns every descendant visible leaf task id beneath the provided visible group id.
-    /// </summary>
-    public IReadOnlyList<RuntimeExecutionTaskId> GetLeafDescendantIds(RuntimeExecutionTaskId groupId)
-    {
-        List<RuntimeExecutionTaskId> leafIds = new();
-        CollectLeafDescendantIds(groupId, leafIds);
-        return leafIds;
+        return GetDirectChildIds(taskId).Count > 0;
     }
 
     /// <summary>
@@ -183,25 +93,18 @@ internal sealed class ExecutionGraphProjection
         HashSet<RuntimeExecutionTaskId> dependencyIds = new();
         foreach (RuntimeExecutionTaskId rawTaskId in EnumerateOwnedTaskSubtreeIds(visibleNodeId))
         {
-            RuntimeExecutionTask rawTask = GetRawTask(rawTaskId);
-            foreach (RuntimeExecutionTaskId dependencyId in rawTask.Dependencies)
+            foreach (RuntimeExecutionTaskId dependencyId in GetRawTask(rawTaskId).Dependencies)
             {
-                RuntimeExecutionTaskId? visibleDependencyId = ResolveVisibleTaskId(dependencyId);
-                if (visibleDependencyId is not RuntimeExecutionTaskId resolvedVisibleDependencyId)
-                {
-                    continue;
-                }
-
                 /* Rolled-up dependencies should only represent constraints outside the current visible subtree. When one
                    descendant depends on another descendant that is still rendered inside the same container, containment
                    already communicates that relationship and the parent container must not look externally blocked by its
                    own children. */
-                if (resolvedVisibleDependencyId == visibleNodeId || IsVisibleAncestor(visibleNodeId, resolvedVisibleDependencyId))
+                if (ResolveVisibleTaskId(dependencyId) is RuntimeExecutionTaskId visibleDependencyId &&
+                    visibleDependencyId != visibleNodeId &&
+                    !IsVisibleAncestor(visibleNodeId, visibleDependencyId))
                 {
-                    continue;
+                    dependencyIds.Add(visibleDependencyId);
                 }
-
-                dependencyIds.Add(resolvedVisibleDependencyId);
             }
         }
 
@@ -209,23 +112,8 @@ internal sealed class ExecutionGraphProjection
     }
 
     /// <summary>
-    /// Enumerates the visible node ids in the provided visible subtree, including the root container itself. Layout uses
-    /// this to remap rolled-up descendant dependencies back to the direct visible sibling container that owns them.
-    /// </summary>
-    public IEnumerable<RuntimeExecutionTaskId> EnumerateVisibleSubtreeNodeIds(RuntimeExecutionTaskId rootId)
-    {
-        yield return rootId;
-        foreach (RuntimeExecutionTaskId childId in GetDirectChildIds(rootId))
-        {
-            foreach (RuntimeExecutionTaskId descendantId in EnumerateVisibleSubtreeNodeIds(childId))
-            {
-                yield return descendantId;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Resolves one raw task id to the visible node that currently represents it in the collapsed graph.
+    /// Resolves one raw task id to the visible node that currently represents it in the collapsed graph: the task itself
+    /// or its nearest visible ancestor. Returns null when neither is in the projection.
     /// </summary>
     public RuntimeExecutionTaskId? ResolveVisibleTaskId(RuntimeExecutionTaskId rawTaskId)
     {
@@ -239,15 +127,7 @@ internal sealed class ExecutionGraphProjection
     /// </summary>
     public bool IsVisibleAncestor(RuntimeExecutionTaskId ancestorId, RuntimeExecutionTaskId descendantId)
     {
-        foreach (RuntimeExecutionTaskId resolvedParentId in GetVisibleAncestorIds(descendantId))
-        {
-            if (resolvedParentId == ancestorId)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return GetVisibleAncestorIds(descendantId).Contains(ancestorId);
     }
 
     /// <summary>
@@ -265,33 +145,7 @@ internal sealed class ExecutionGraphProjection
     /// </summary>
     public int GetVisibleDepth(RuntimeExecutionTaskId nodeId)
     {
-        return _visibleAncestorIdsByTaskId.TryGetValue(nodeId, out RuntimeExecutionTaskId[]? ancestorIds)
-            ? ancestorIds.Length
-            : 0;
-    }
-
-    /// <summary>
-    /// Restores selection to the nearest visible ancestor when a previously selected hidden task becomes collapsed.
-    /// </summary>
-    public RuntimeExecutionTaskId? ResolveVisibleSelectionId(RuntimeExecutionTaskId taskId)
-    {
-        if (HasVisibleTask(taskId))
-        {
-            return taskId;
-        }
-
-        RuntimeExecutionTaskId? currentTaskId = taskId;
-        while (currentTaskId is RuntimeExecutionTaskId resolvedTaskId && _rawTasksById.TryGetValue(resolvedTaskId, out RuntimeExecutionTask? task))
-        {
-            if (HasVisibleTask(resolvedTaskId))
-            {
-                return resolvedTaskId;
-            }
-
-            currentTaskId = task.ParentId;
-        }
-
-        return null;
+        return GetVisibleAncestorIds(nodeId).Count;
     }
 
     /// <summary>
@@ -303,42 +157,51 @@ internal sealed class ExecutionGraphProjection
     }
 
     /// <summary>
-    /// Creates one immutable projection instance.
+    /// Creates one immutable projection instance from a complete task snapshot, where every parent id refers to a task in
+    /// the same snapshot.
     /// </summary>
-    private ExecutionGraphProjection(
-        IReadOnlyList<RuntimeExecutionTaskId> visibleTaskIds,
-        IReadOnlyList<RuntimeExecutionTaskId> rootTaskIds,
-        Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTask> rawTasksById,
-        Dictionary<RuntimeExecutionTaskId, List<RuntimeExecutionTaskId>> childrenByParentId,
-        Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId?> parentByTaskId,
-        Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId> visibleTaskIdByRawTaskId,
-        Dictionary<RuntimeExecutionTaskId, List<RuntimeExecutionTaskId>> ownedRawTaskIdsByVisibleNodeId)
+    private ExecutionGraphProjection(IReadOnlyList<RuntimeExecutionTask> tasks, bool revealHiddenTasks)
     {
-        VisibleTaskIds = visibleTaskIds;
-        RootTaskIds = rootTaskIds;
-        _visibleTaskIds = visibleTaskIds.ToHashSet();
-        _rawTasksById = rawTasksById;
-        _childrenByParentId = childrenByParentId;
-        _visibleTaskIdByRawTaskId = visibleTaskIdByRawTaskId;
-        _ownedRawTaskIdsByVisibleNodeId = ownedRawTaskIdsByVisibleNodeId;
-        _visibleAncestorIdsByTaskId = BuildVisibleAncestorIdsByTaskId(visibleTaskIds, parentByTaskId);
-    }
-
-    /// <summary>
-    /// Collects all descendant visible leaf ids for one group recursively.
-    /// </summary>
-    private void CollectLeafDescendantIds(RuntimeExecutionTaskId groupId, List<RuntimeExecutionTaskId> leafIds)
-    {
-        foreach (RuntimeExecutionTaskId childId in GetDirectChildIds(groupId))
+        // Ancestry can refer to tasks later in the snapshot, so index all tasks before any parent chain is climbed.
+        foreach (RuntimeExecutionTask task in tasks)
         {
-            if (!HasChildren(childId))
+            _rawTasksById[task.Id] = task;
+        }
+
+        List<RuntimeExecutionTaskId> visibleTaskIds = new();
+        List<RuntimeExecutionTaskId> rootTaskIds = new();
+        foreach (RuntimeExecutionTask task in tasks)
+        {
+            RuntimeExecutionTaskId[] visibleAncestorIds = EnumerateVisibleAncestorIds(task, revealHiddenTasks).ToArray();
+            RuntimeExecutionTaskId? visibleParentId = visibleAncestorIds.Length > 0 ? visibleAncestorIds[0] : null;
+            bool isVisible = ShouldRenderTask(task, revealHiddenTasks);
+
+            // The nearest visible ancestor represents a hidden task. A hidden task without one stays unmapped.
+            if ((isVisible ? task.Id : visibleParentId) is RuntimeExecutionTaskId visibleOwnerId)
             {
-                leafIds.Add(childId);
+                _visibleTaskIdByRawTaskId[task.Id] = visibleOwnerId;
+                AddToList(_ownedRawTaskIdsByVisibleNodeId, visibleOwnerId, task.Id);
+            }
+
+            if (!isVisible)
+            {
                 continue;
             }
 
-            CollectLeafDescendantIds(childId, leafIds);
+            visibleTaskIds.Add(task.Id);
+            _visibleAncestorIdsByTaskId[task.Id] = visibleAncestorIds;
+            if (visibleParentId is RuntimeExecutionTaskId parentId)
+            {
+                AddToList(_childrenByParentId, parentId, task.Id);
+            }
+            else
+            {
+                rootTaskIds.Add(task.Id);
+            }
         }
+
+        VisibleTaskIds = visibleTaskIds;
+        RootTaskIds = rootTaskIds;
     }
 
     /// <summary>
@@ -364,109 +227,36 @@ internal sealed class ExecutionGraphProjection
     }
 
     /// <summary>
-    /// Builds the cached visible ancestor arrays for every visible node in the current projection snapshot.
+    /// Climbs raw ancestry and enumerates the visible ancestors from the direct visible parent upward.
     /// </summary>
-    private static Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId[]> BuildVisibleAncestorIdsByTaskId(
-        IReadOnlyList<RuntimeExecutionTaskId> visibleTaskIds,
-        IReadOnlyDictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId?> parentByTaskId)
+    private IEnumerable<RuntimeExecutionTaskId> EnumerateVisibleAncestorIds(RuntimeExecutionTask task, bool revealHiddenTasks)
     {
-        Dictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId[]> visibleAncestorIdsByTaskId = new(visibleTaskIds.Count);
-        foreach (RuntimeExecutionTaskId nodeId in visibleTaskIds)
+        while (task.ParentId is RuntimeExecutionTaskId parentId && _rawTasksById.TryGetValue(parentId, out RuntimeExecutionTask? parentTask))
         {
-            CacheVisibleAncestorIds(nodeId, parentByTaskId, visibleAncestorIdsByTaskId);
-        }
-
-        return visibleAncestorIdsByTaskId;
-    }
-
-    /// <summary>
-    /// Materializes one cached visible ancestor array ordered from the direct parent upward.
-    /// </summary>
-    private static RuntimeExecutionTaskId[] CacheVisibleAncestorIds(
-        RuntimeExecutionTaskId nodeId,
-        IReadOnlyDictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId?> parentByTaskId,
-        IDictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId[]> visibleAncestorIdsByTaskId)
-    {
-        if (visibleAncestorIdsByTaskId.TryGetValue(nodeId, out RuntimeExecutionTaskId[]? cachedAncestorIds))
-        {
-            return cachedAncestorIds;
-        }
-
-        RuntimeExecutionTaskId? currentParentId = parentByTaskId.TryGetValue(nodeId, out RuntimeExecutionTaskId? parentId)
-            ? parentId
-            : null;
-        if (currentParentId is not RuntimeExecutionTaskId visibleParentId)
-        {
-            visibleAncestorIdsByTaskId[nodeId] = Array.Empty<RuntimeExecutionTaskId>();
-            return visibleAncestorIdsByTaskId[nodeId];
-        }
-
-        RuntimeExecutionTaskId[] parentAncestorIds = CacheVisibleAncestorIds(visibleParentId, parentByTaskId, visibleAncestorIdsByTaskId);
-        RuntimeExecutionTaskId[] ancestorIds = new RuntimeExecutionTaskId[parentAncestorIds.Length + 1];
-        ancestorIds[0] = visibleParentId;
-        Array.Copy(parentAncestorIds, 0, ancestorIds, 1, parentAncestorIds.Length);
-        visibleAncestorIdsByTaskId[nodeId] = ancestorIds;
-        return ancestorIds;
-    }
-
-    /// <summary>
-    /// Climbs raw ancestry until the nearest visible parent is found.
-    /// </summary>
-    private static RuntimeExecutionTaskId? FindVisibleParentId(
-        RuntimeExecutionTask task,
-        IReadOnlyDictionary<RuntimeExecutionTaskId, RuntimeExecutionTask> rawTasksById,
-        bool revealHiddenTasks)
-    {
-        RuntimeExecutionTaskId? currentParentId = task.ParentId;
-        while (currentParentId is RuntimeExecutionTaskId parentId)
-        {
-            if (rawTasksById.TryGetValue(parentId, out RuntimeExecutionTask? parentTask) && ShouldRenderTask(parentTask, revealHiddenTasks))
+            if (ShouldRenderTask(parentTask, revealHiddenTasks))
             {
-                return parentId;
+                yield return parentId;
             }
 
-            currentParentId = rawTasksById.TryGetValue(parentId, out parentTask)
-                ? parentTask.ParentId
-                : null;
+            task = parentTask;
         }
-
-        return null;
     }
 
     /// <summary>
-    /// Maps every raw task to the visible node that owns it in the collapsed graph.
+    /// Appends one id to the list stored under the provided key and creates that list on first use.
     /// </summary>
-    private static void MapRawTasksToVisibleOwners(
-        RuntimeExecutionTaskId taskId,
-        RuntimeExecutionTaskId? currentVisibleOwnerId,
-        IReadOnlySet<RuntimeExecutionTaskId> visibleTaskIds,
-        IReadOnlyDictionary<RuntimeExecutionTaskId, List<RuntimeExecutionTaskId>> rawChildrenByParentId,
-        IDictionary<RuntimeExecutionTaskId, RuntimeExecutionTaskId> visibleTaskIdByRawTaskId,
-        IDictionary<RuntimeExecutionTaskId, List<RuntimeExecutionTaskId>> ownedRawTaskIdsByVisibleNodeId)
+    private static void AddToList(
+        Dictionary<RuntimeExecutionTaskId, List<RuntimeExecutionTaskId>> listsByKey,
+        RuntimeExecutionTaskId key,
+        RuntimeExecutionTaskId value)
     {
-        bool isVisible = visibleTaskIds.Contains(taskId);
-        RuntimeExecutionTaskId? nextVisibleOwnerId = isVisible ? taskId : currentVisibleOwnerId;
-        if (nextVisibleOwnerId is RuntimeExecutionTaskId visibleOwnerId)
+        if (!listsByKey.TryGetValue(key, out List<RuntimeExecutionTaskId>? list))
         {
-            visibleTaskIdByRawTaskId[taskId] = visibleOwnerId;
-            if (!ownedRawTaskIdsByVisibleNodeId.TryGetValue(visibleOwnerId, out List<RuntimeExecutionTaskId>? ownedTaskIds))
-            {
-                ownedTaskIds = new List<RuntimeExecutionTaskId>();
-                ownedRawTaskIdsByVisibleNodeId[visibleOwnerId] = ownedTaskIds;
-            }
-
-            ownedTaskIds.Add(taskId);
+            list = new List<RuntimeExecutionTaskId>();
+            listsByKey[key] = list;
         }
 
-        if (!rawChildrenByParentId.TryGetValue(taskId, out List<RuntimeExecutionTaskId>? childIds))
-        {
-            return;
-        }
-
-        foreach (RuntimeExecutionTaskId childId in childIds)
-        {
-            MapRawTasksToVisibleOwners(childId, nextVisibleOwnerId, visibleTaskIds, rawChildrenByParentId, visibleTaskIdByRawTaskId, ownedRawTaskIdsByVisibleNodeId);
-        }
+        list.Add(value);
     }
 
     /// <summary>

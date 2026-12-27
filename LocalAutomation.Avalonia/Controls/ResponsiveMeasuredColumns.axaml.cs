@@ -22,8 +22,8 @@ public partial class ResponsiveMeasuredColumns : UserControl
     private readonly Dictionary<object, double> _itemHeights = new(ReferenceEqualityComparer.Instance);
     private INotifyCollectionChanged? _observedCollection;
     private bool _layoutUpdateQueued;
-    private double _lastMeasuredWidth = -1;
-    private double _pendingAvailableWidth;
+    // The width used for the next rebalance pass, or -1 before the first layout.
+    private double _availableWidth = -1;
 
     /// <summary>
     /// Defines the source items distributed across the responsive columns.
@@ -62,25 +62,12 @@ public partial class ResponsiveMeasuredColumns : UserControl
         AvaloniaProperty.Register<ResponsiveMeasuredColumns, double>(nameof(RowSpacing), 10);
 
     /// <summary>
-    /// Defines the horizontal padding already consumed by the surrounding viewport.
-    /// </summary>
-    public static readonly StyledProperty<double> ViewportHorizontalPaddingProperty =
-        AvaloniaProperty.Register<ResponsiveMeasuredColumns, double>(nameof(ViewportHorizontalPadding), 0);
-
-    /// <summary>
     /// Initializes the responsive measured-column control.
     /// </summary>
     public ResponsiveMeasuredColumns()
     {
         InitializeComponent();
         SizeChanged += HandleSizeChanged;
-
-        ItemsSourceProperty.Changed.AddClassHandler<ResponsiveMeasuredColumns>((control, _) => control.HandleItemsSourceChanged());
-        MinimumItemWidthProperty.Changed.AddClassHandler<ResponsiveMeasuredColumns>((control, _) => control.QueueLayoutUpdate());
-        MaxColumnsProperty.Changed.AddClassHandler<ResponsiveMeasuredColumns>((control, _) => control.QueueLayoutUpdate());
-        ColumnSpacingProperty.Changed.AddClassHandler<ResponsiveMeasuredColumns>((control, _) => control.QueueLayoutUpdate());
-        RowSpacingProperty.Changed.AddClassHandler<ResponsiveMeasuredColumns>((control, _) => control.QueueLayoutUpdate());
-        ViewportHorizontalPaddingProperty.Changed.AddClassHandler<ResponsiveMeasuredColumns>((control, _) => control.QueueLayoutUpdate());
     }
 
     /// <summary>
@@ -138,18 +125,29 @@ public partial class ResponsiveMeasuredColumns : UserControl
     }
 
     /// <summary>
-    /// Gets or sets the horizontal padding already consumed by the surrounding viewport.
-    /// </summary>
-    public double ViewportHorizontalPadding
-    {
-        get => GetValue(ViewportHorizontalPaddingProperty);
-        set => SetValue(ViewportHorizontalPaddingProperty, value);
-    }
-
-    /// <summary>
     /// Gets the current balanced columns rendered by the control.
     /// </summary>
     public AvaloniaList<MeasuredColumn> Columns { get; } = new();
+
+    /// <summary>
+    /// Rebalances the columns when the items or one of the layout settings change.
+    /// </summary>
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+
+        if (change.Property == ItemsSourceProperty)
+        {
+            HandleItemsSourceChanged();
+        }
+        else if (change.Property == MinimumItemWidthProperty ||
+                 change.Property == MaxColumnsProperty ||
+                 change.Property == ColumnSpacingProperty ||
+                 change.Property == RowSpacingProperty)
+        {
+            QueueLayoutUpdate();
+        }
+    }
 
     /// <summary>
     /// Records measured item heights from the realized item hosts so later balancing uses real rendered sizes.
@@ -183,13 +181,12 @@ public partial class ResponsiveMeasuredColumns : UserControl
     /// </summary>
     private void HandleSizeChanged(object? sender, SizeChangedEventArgs e)
     {
-        if (_lastMeasuredWidth >= 0 && Math.Abs(_lastMeasuredWidth - e.NewSize.Width) < 1)
+        if (Math.Abs(_availableWidth - e.NewSize.Width) < 1)
         {
             return;
         }
 
-        _lastMeasuredWidth = e.NewSize.Width;
-        _pendingAvailableWidth = e.NewSize.Width;
+        _availableWidth = e.NewSize.Width;
         QueueLayoutUpdate();
     }
 
@@ -250,9 +247,8 @@ public partial class ResponsiveMeasuredColumns : UserControl
             return;
         }
 
-        double usableWidth = Math.Max(0, _pendingAvailableWidth - ViewportHorizontalPadding);
-        int columnCount = ComputeColumnCount(usableWidth, items.Count);
-        double cardWidth = ComputeCardWidth(usableWidth, columnCount);
+        int columnCount = ComputeColumnCount(items.Count);
+        double cardWidth = ComputeCardWidth(columnCount);
 
         EnsureColumnCount(columnCount);
         foreach (MeasuredColumn column in Columns)
@@ -274,14 +270,6 @@ public partial class ResponsiveMeasuredColumns : UserControl
             MeasuredColumn targetColumn = Columns.OrderBy(column => column.TotalMeasuredHeight).First();
             targetColumn.AddItem(placement, RowSpacing);
         }
-
-        // After balancing by measured height, restore source ordering within each column so scanning still feels
-        // stable and predictable relative to the original option-set order.
-        foreach (MeasuredColumn column in Columns)
-        {
-            column.SortBySourceOrder();
-        }
-
     }
 
     /// <summary>
@@ -299,25 +287,24 @@ public partial class ResponsiveMeasuredColumns : UserControl
     /// <summary>
     /// Computes how many columns can fit within the current available width.
     /// </summary>
-    private int ComputeColumnCount(double usableWidth, int itemCount)
+    private int ComputeColumnCount(int itemCount)
     {
-        int maxAllowedColumns = Math.Max(1, Math.Min(MaxColumns, itemCount));
-
-        if (usableWidth <= 0)
+        if (_availableWidth <= 0)
         {
             return 1;
         }
 
-        int computedColumns = (int)Math.Floor((usableWidth + ColumnSpacing) / (MinimumItemWidth + ColumnSpacing));
+        int maxAllowedColumns = Math.Max(1, Math.Min(MaxColumns, itemCount));
+        int computedColumns = (int)Math.Floor((_availableWidth + ColumnSpacing) / (MinimumItemWidth + ColumnSpacing));
         return Math.Clamp(computedColumns, 1, maxAllowedColumns);
     }
 
     /// <summary>
     /// Computes the width assigned to each card for the current column count.
     /// </summary>
-    private double ComputeCardWidth(double usableWidth, int columnCount)
+    private double ComputeCardWidth(int columnCount)
     {
-        if (usableWidth <= 0)
+        if (_availableWidth <= 0)
         {
             return MinimumItemWidth;
         }
@@ -325,8 +312,8 @@ public partial class ResponsiveMeasuredColumns : UserControl
         // Once the column count is chosen from the minimum-width threshold, the remaining available width should be
         // divided evenly across those columns. We floor the result so fractional pixel widths do not round up across
         // multiple columns and clip the right edge of the final card at certain viewport sizes.
-        double totalSpacing = Math.Max(0, columnCount - 1) * ColumnSpacing;
-        return Math.Max(0, Math.Floor((usableWidth - totalSpacing) / Math.Max(1, columnCount)));
+        double totalSpacing = (columnCount - 1) * ColumnSpacing;
+        return Math.Max(0, Math.Floor((_availableWidth - totalSpacing) / columnCount));
     }
 
     /// <summary>
@@ -382,7 +369,7 @@ public partial class ResponsiveMeasuredColumns : UserControl
         /// <summary>
         /// Clears the column before the next balancing pass.
         /// </summary>
-        public void Reset(double cardWidth)
+        internal void Reset(double cardWidth)
         {
             CardWidth = cardWidth;
             TotalMeasuredHeight = 0;
@@ -390,32 +377,19 @@ public partial class ResponsiveMeasuredColumns : UserControl
         }
 
         /// <summary>
-        /// Appends an item and updates the running measured height for this column.
+        /// Adds an item and updates the running measured height for this column.
         /// </summary>
-        public void AddItem(MeasuredItemPlacement item, double rowSpacing)
+        internal void AddItem(MeasuredItemPlacement item, double rowSpacing)
         {
             if (Items.Count > 0)
             {
                 TotalMeasuredHeight += rowSpacing;
             }
 
-            Items.Add(item);
+            /* Balancing adds items by height. Each column still shows them in source order, so scanning feels stable and
+               predictable relative to the original option-set order. */
+            Items.Insert(Items.Count(existing => existing.SourceIndex < item.SourceIndex), item);
             TotalMeasuredHeight += item.MeasuredHeight;
-        }
-
-        /// <summary>
-        /// Restores source ordering within the column after the balancing pass has decided which column should own
-        /// each card.
-        /// </summary>
-        public void SortBySourceOrder()
-        {
-            List<MeasuredItemPlacement> sortedItems = Items.OrderBy(item => item.SourceIndex).ToList();
-            Items.Clear();
-
-            foreach (MeasuredItemPlacement item in sortedItems)
-            {
-                Items.Add(item);
-            }
         }
     }
 

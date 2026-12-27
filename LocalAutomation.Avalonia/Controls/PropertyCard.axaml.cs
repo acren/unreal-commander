@@ -2,7 +2,6 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Layout;
-using Avalonia.Markup.Xaml;
 using Avalonia.PropertyGrid.Controls;
 using Avalonia.VisualTree;
 
@@ -123,13 +122,5 @@ public partial class PropertyCard : UserControl
 
         Grid.SetColumn(list, 0);
         Grid.SetColumnSpan(list, options.ColumnDefinitions.Count);
-    }
-
-    /// <summary>
-    /// Loads the compiled Avalonia markup for the property card.
-    /// </summary>
-    private void InitializeComponent()
-    {
-        AvaloniaXamlLoader.Load(this);
     }
 }

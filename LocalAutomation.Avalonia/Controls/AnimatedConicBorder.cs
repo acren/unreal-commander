@@ -11,8 +11,9 @@ namespace LocalAutomation.Avalonia.Controls;
 /// </summary>
 public sealed class AnimatedConicBorder : Border
 {
-    private const double DefaultAngleStep = 6;
-    private static readonly TimeSpan DefaultAnimationInterval = TimeSpan.FromMilliseconds(33);
+    // The number of degrees that the border rotates on each animation tick.
+    private const double AngleStep = 6;
+    private static readonly TimeSpan AnimationInterval = TimeSpan.FromMilliseconds(33);
 
     private readonly DispatcherTimer _animationTimer;
     private double _angle;
@@ -24,19 +25,8 @@ public sealed class AnimatedConicBorder : Border
         AvaloniaProperty.Register<AnimatedConicBorder, bool>(nameof(IsAnimated));
 
     /// <summary>
-    /// Identifies the number of degrees advanced on each animation tick.
-    /// </summary>
-    public static readonly StyledProperty<double> AngleStepProperty =
-        AvaloniaProperty.Register<AnimatedConicBorder, double>(nameof(AngleStep), DefaultAngleStep);
-
-    /// <summary>
-    /// Identifies the interval between border animation ticks.
-    /// </summary>
-    public static readonly StyledProperty<TimeSpan> AnimationIntervalProperty =
-        AvaloniaProperty.Register<AnimatedConicBorder, TimeSpan>(nameof(AnimationInterval), DefaultAnimationInterval);
-
-    /// <summary>
-    /// Identifies the conic brush template used to generate the animated border frames.
+    /// Identifies the conic brush template used to generate the animated border frames. The border stays invisible until
+    /// a style or caller supplies one.
     /// </summary>
     public static readonly StyledProperty<ConicGradientBrush?> AnimationBrushProperty =
         AvaloniaProperty.Register<AnimatedConicBorder, ConicGradientBrush?>(nameof(AnimationBrush));
@@ -62,24 +52,6 @@ public sealed class AnimatedConicBorder : Border
     {
         get => GetValue(IsAnimatedProperty);
         set => SetValue(IsAnimatedProperty, value);
-    }
-
-    /// <summary>
-    /// Gets or sets how many degrees the border rotates per timer tick.
-    /// </summary>
-    public double AngleStep
-    {
-        get => GetValue(AngleStepProperty);
-        set => SetValue(AngleStepProperty, value);
-    }
-
-    /// <summary>
-    /// Gets or sets the interval between animation ticks.
-    /// </summary>
-    public TimeSpan AnimationInterval
-    {
-        get => GetValue(AnimationIntervalProperty);
-        set => SetValue(AnimationIntervalProperty, value);
     }
 
     /// <summary>
@@ -110,22 +82,10 @@ public sealed class AnimatedConicBorder : Border
         if (change.Property == IsAnimatedProperty)
         {
             UpdateAnimationState();
-            return;
         }
-
-        if (change.Property == AnimationIntervalProperty)
+        else if (change.Property == AnimationBrushProperty && IsAnimated)
         {
-            _animationTimer.Interval = AnimationInterval;
-            return;
-        }
-
-        if (change.Property == AngleStepProperty ||
-            change.Property == AnimationBrushProperty)
-        {
-            if (IsAnimated)
-            {
-                BorderBrush = CreateAnimatedBrushFrame(_angle);
-            }
+            BorderBrush = CreateAnimatedBrushFrame();
         }
     }
 
@@ -143,7 +103,7 @@ public sealed class AnimatedConicBorder : Border
     private void HandleAnimationTick(object? sender, EventArgs e)
     {
         _angle = (_angle + AngleStep) % 360;
-        BorderBrush = CreateAnimatedBrushFrame(_angle);
+        BorderBrush = CreateAnimatedBrushFrame();
     }
 
     /// <summary>
@@ -158,20 +118,21 @@ public sealed class AnimatedConicBorder : Border
             return;
         }
 
-        _animationTimer.Interval = AnimationInterval;
-        BorderBrush = CreateAnimatedBrushFrame(_angle);
-        if (!_animationTimer.IsEnabled)
-        {
-            _animationTimer.Start();
-        }
+        BorderBrush = CreateAnimatedBrushFrame();
+        _animationTimer.Start();
     }
 
     /// <summary>
-    /// Clones the configured conic brush template and rotates it by the current animation angle.
+    /// Clones the configured conic brush template and rotates it by the current animation angle. Without a template there
+    /// is no brush, so the border draws nothing.
     /// </summary>
-    private IBrush CreateAnimatedBrushFrame(double angle)
+    private IBrush? CreateAnimatedBrushFrame()
     {
-        ConicGradientBrush template = AnimationBrush ?? CreateDefaultAnimationBrush();
+        if (AnimationBrush is not { } template)
+        {
+            return null;
+        }
+
         GradientStops gradientStops = new();
         foreach (GradientStop stop in template.GradientStops)
         {
@@ -181,40 +142,12 @@ public sealed class AnimatedConicBorder : Border
         return new ConicGradientBrush
         {
             Center = template.Center,
-            Angle = template.Angle + angle,
+            Angle = template.Angle + _angle,
             Opacity = template.Opacity,
             SpreadMethod = template.SpreadMethod,
             Transform = template.Transform,
             TransformOrigin = template.TransformOrigin,
             GradientStops = gradientStops
-        };
-    }
-
-    /// <summary>
-    /// Provides a fallback two-highlight conic brush so the control still works when no style supplies one.
-    /// </summary>
-    private static ConicGradientBrush CreateDefaultAnimationBrush()
-    {
-        return new ConicGradientBrush
-        {
-            Center = RelativePoint.Center,
-            GradientStops = new GradientStops
-            {
-                /* Keep the control neutral by default so callers opt into accent color through styling rather than
-                   inheriting a task-card-specific blue treatment. */
-                new GradientStop(Color.Parse("#6E757EFF"), 0.00),
-                new GradientStop(Color.Parse("#6E757EFF"), 0.20),
-                new GradientStop(Color.Parse("#AAB3BDFF"), 0.24),
-                new GradientStop(Color.Parse("#F2F5F8FF"), 0.27),
-                new GradientStop(Color.Parse("#AAB3BDFF"), 0.30),
-                new GradientStop(Color.Parse("#6E757EFF"), 0.34),
-                new GradientStop(Color.Parse("#6E757EFF"), 0.70),
-                new GradientStop(Color.Parse("#AAB3BDFF"), 0.74),
-                new GradientStop(Color.Parse("#F2F5F8FF"), 0.77),
-                new GradientStop(Color.Parse("#AAB3BDFF"), 0.80),
-                new GradientStop(Color.Parse("#6E757EFF"), 0.84),
-                new GradientStop(Color.Parse("#6E757EFF"), 1.00),
-            }
         };
     }
 }

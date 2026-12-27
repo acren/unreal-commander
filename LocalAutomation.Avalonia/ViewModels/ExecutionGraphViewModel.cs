@@ -177,19 +177,12 @@ public sealed class ExecutionGraphViewModel : ViewModelBase
             .SetTag("plan.task.count", tasks?.Count ?? 0);
 
         _sourceTasks = tasks?.ToList();
-        Dictionary<RuntimeExecutionTaskId, double> retainedMeasuredNodeWidths = tasks == null
-            ? new Dictionary<RuntimeExecutionTaskId, double>()
-            : _layoutState.ExportRetainedVisibleWidths(tasks, RevealHiddenTasks);
         IsUpdatingGraph = true;
         try
         {
-            _layoutState.ResetMeasuredNodeWidths(retainedMeasuredNodeWidths);
-            _projection = tasks == null
-                ? ExecutionGraphProjection.Empty
-                : ExecutionGraphProjection.Create(tasks, RevealHiddenTasks);
-            _layoutResult = tasks == null
-                ? ExecutionGraphLayoutResult.Empty
-                : ExecutionGraphLayoutEngine.Calculate(_projection, _layoutState);
+            _projection = ExecutionGraphProjection.Create(tasks ?? Array.Empty<RuntimeExecutionTask>(), RevealHiddenTasks);
+            _layoutState.RetainVisibleWidths(_projection);
+            _layoutResult = ExecutionGraphLayoutEngine.Calculate(_projection, _layoutState);
             RebuildVisibleGraph();
             RestoreSelection();
         }
@@ -227,7 +220,7 @@ public sealed class ExecutionGraphViewModel : ViewModelBase
     /// </summary>
     public bool TrySelectTask(RuntimeExecutionTaskId taskId)
     {
-        RuntimeExecutionTaskId? visibleTaskId = _projection.ResolveVisibleSelectionId(taskId);
+        RuntimeExecutionTaskId? visibleTaskId = _projection.ResolveVisibleTaskId(taskId);
         if (visibleTaskId == null || !_nodesById.TryGetValue(visibleTaskId.Value, out ExecutionNodeViewModel? node))
         {
             return false;
@@ -308,18 +301,12 @@ public sealed class ExecutionGraphViewModel : ViewModelBase
             }
 
             ExecutionNodeViewModel node = new(taskViewModel);
-            if (_layoutResult.NodeLayouts.TryGetValue(taskId, out ExecutionNodeLayout? layout))
-            {
-                node.ApplyLayout(layout);
-            }
-
             _nodes.Add(node);
             _nodesById[taskId] = node;
         }
 
-        RebuildVisibleEdges();
+        ApplyLayoutResult();
 
-        UpdateCanvasSize();
         // An unchanged table shape keeps its rows, so an open table view does not create all of its controls again.
         ExecutionTaskTable taskTable = ExecutionTaskTable.Create(_projection, _nodesById);
         if (!TaskTable.TryUpdateNodes(taskTable))
@@ -329,36 +316,26 @@ public sealed class ExecutionGraphViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Applies the latest layout snapshot to the retained node and edge view models.
+    /// Applies the latest layout snapshot to the current nodes, the edge collection, and the canvas size.
     /// </summary>
     private void ApplyLayoutResult()
     {
-        foreach ((RuntimeExecutionTaskId taskId, ExecutionNodeViewModel node) in _nodesById)
+        // The layout and the nodes come from the same projection, so every node has a layout.
+        foreach (ExecutionNodeViewModel node in _nodes)
         {
-            if (_layoutResult.NodeLayouts.TryGetValue(taskId, out ExecutionNodeLayout? layout))
-            {
-                node.ApplyLayout(layout);
-            }
+            node.ApplyLayout(_layoutResult.NodeLayouts[node.Id]);
         }
 
         /* The canvas now owns steady-state edge retention keyed by logical edge ids, so the graph view model can keep
            its relayout path simple and just rebuild the lightweight edge snapshot collection from the latest layout. */
-        RebuildVisibleEdges();
-
-        UpdateCanvasSize();
-    }
-
-    /// <summary>
-    /// Rebuilds the visible edge collection from the latest layout snapshot.
-    /// </summary>
-    private void RebuildVisibleEdges()
-    {
         _edges.Clear();
         foreach (ExecutionGraphEdgeLayout edgeLayout in _layoutResult.EdgeLayouts)
         {
-            ExecutionEdgeViewModel edge = CreateEdgeViewModel(edgeLayout);
-            _edges.Add(edge);
+            _edges.Add(CreateEdgeViewModel(edgeLayout));
         }
+
+        CanvasWidth = _layoutResult.CanvasWidth;
+        CanvasHeight = _layoutResult.CanvasHeight;
     }
 
     /// <summary>
@@ -380,39 +357,15 @@ public sealed class ExecutionGraphViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Updates the canvas size from the laid out node bounds.
-    /// </summary>
-    private void UpdateCanvasSize()
-    {
-        CanvasWidth = _layoutResult.CanvasWidth;
-        CanvasHeight = _layoutResult.CanvasHeight;
-    }
-
-    /// <summary>
     /// Restores the default graph selection after the plan changes by selecting the one real root task when no previous
     /// selection can be preserved.
     /// </summary>
     private void RestoreSelection()
     {
-        if (_nodes.Count == 0)
+        // An empty graph has no root task, so its selection becomes null.
+        if (SelectedNode == null || !TrySelectTask(SelectedNode.Id))
         {
-            SelectNode(null);
-            return;
+            SelectNode(_projection.RootTaskIds.Select(rootId => _nodesById[rootId]).FirstOrDefault());
         }
-
-        RuntimeExecutionTaskId? previouslySelectedTaskId = SelectedNode?.Id;
-        RuntimeExecutionTaskId? restoredSelectionId = previouslySelectedTaskId == null
-            ? null
-            : _projection.ResolveVisibleSelectionId(previouslySelectedTaskId.Value);
-        if (restoredSelectionId != null && _nodesById.TryGetValue(restoredSelectionId.Value, out ExecutionNodeViewModel? existingSelection))
-        {
-            SelectNode(existingSelection);
-            return;
-        }
-
-        RuntimeExecutionTaskId? fallbackRootId = _projection.RootTaskIds.Count > 0 ? _projection.RootTaskIds[0] : null;
-        SelectNode(fallbackRootId != null && _nodesById.TryGetValue(fallbackRootId.Value, out ExecutionNodeViewModel? rootSelection)
-            ? rootSelection
-            : _nodes.FirstOrDefault());
     }
 }

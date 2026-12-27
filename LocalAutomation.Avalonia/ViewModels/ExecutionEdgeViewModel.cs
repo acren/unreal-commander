@@ -13,7 +13,7 @@ namespace LocalAutomation.Avalonia.ViewModels;
 /// </summary>
 public sealed class ExecutionEdgeViewModel : ViewModelBase
 {
-    private ExecutionGraphEdgeLayout _layout;
+    private readonly ExecutionGraphEdgeLayout _layout;
 
     /// <summary>
     /// Creates a rendered dependency edge between two positioned graph nodes.
@@ -102,13 +102,5 @@ public sealed class ExecutionEdgeViewModel : ViewModelBase
         }
 
         return geometry;
-    }
-
-    /// <summary>
-    /// Applies the latest routed edge snapshot produced by the graph-layout layer.
-    /// </summary>
-    internal void ApplyLayout(ExecutionGraphEdgeLayout layout)
-    {
-        _layout = layout ?? throw new ArgumentNullException(nameof(layout));
     }
 }

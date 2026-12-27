@@ -14,21 +14,19 @@ internal sealed class ExecutionGraphLayoutState
     private readonly Dictionary<RuntimeExecutionTaskId, double> _measuredNodeWidths = new();
 
     /// <summary>
-    /// Replaces the current measured-width cache with the provided retained widths.
+    /// Keeps only the measured widths of nodes that are visible in the provided projection.
     /// </summary>
-    public void ResetMeasuredNodeWidths(IReadOnlyDictionary<RuntimeExecutionTaskId, double> measuredNodeWidths)
+    public void RetainVisibleWidths(ExecutionGraphProjection projection)
     {
-        if (measuredNodeWidths == null)
-        {
-            throw new ArgumentNullException(nameof(measuredNodeWidths));
-        }
+        ArgumentNullException.ThrowIfNull(projection);
 
-        _measuredNodeWidths.Clear();
-        foreach ((RuntimeExecutionTaskId taskId, double width) in measuredNodeWidths)
+        /* Width reuse should follow the next visible graph shape rather than the raw authored hierarchy. This keeps cached
+           widths aligned with hidden-task collapsing rules for both leaf cards and retained group containers, so
+           structural refreshes can keep stable widths on the first layout pass. */
+        foreach (RuntimeExecutionTaskId taskId in _measuredNodeWidths.Keys.Where(taskId => !projection.HasVisibleTask(taskId)).ToList())
         {
-            _measuredNodeWidths[taskId] = width;
+            _measuredNodeWidths.Remove(taskId);
         }
-
     }
 
     /// <summary>
@@ -41,29 +39,14 @@ internal sealed class ExecutionGraphLayoutState
             return;
         }
 
-        foreach ((RuntimeExecutionTaskId taskId, double width) in sourceState.ExportRetainedVisibleWidths(tasks, revealHiddenTasks))
-        {
-            _measuredNodeWidths[taskId] = width;
-        }
-    }
-
-    /// <summary>
-    /// Returns the reusable measured widths for the visible nodes in a future graph snapshot.
-    /// </summary>
-    public Dictionary<RuntimeExecutionTaskId, double> ExportRetainedVisibleWidths(IReadOnlyList<RuntimeExecutionTask> tasks, bool revealHiddenTasks)
-    {
-        if (tasks == null)
-        {
-            throw new ArgumentNullException(nameof(tasks));
-        }
-
-        /* Width reuse should follow the next visible graph shape rather than the raw authored hierarchy. Building the
-           same visible projection here keeps cached widths aligned with hidden-task collapsing rules for both leaf cards
-           and retained group containers, so structural refreshes can keep stable widths on the first layout pass. */
         ExecutionGraphProjection projection = ExecutionGraphProjection.Create(tasks, revealHiddenTasks);
-        return _measuredNodeWidths
-            .Where(entry => projection.HasVisibleTask(entry.Key))
-            .ToDictionary(entry => entry.Key, entry => entry.Value);
+        foreach ((RuntimeExecutionTaskId taskId, double width) in sourceState._measuredNodeWidths)
+        {
+            if (projection.HasVisibleTask(taskId))
+            {
+                _measuredNodeWidths[taskId] = width;
+            }
+        }
     }
 
     /// <summary>

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Collections.Specialized;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
 using LocalAutomation.Avalonia.ViewModels;
 
@@ -84,7 +83,10 @@ public partial class LogViewer : UserControl
 
         if (change.Property == SourceKeyProperty)
         {
-            HandleSourceKeyChanged(change.GetOldValue<string?>(), change.GetNewValue<string?>());
+            /* The user expects follow-tail to start again only when the logical log source really changes, for example by
+               switching tabs or selecting a different task. */
+            _shouldAutoScroll = true;
+            ScrollToEnd();
         }
     }
 
@@ -98,26 +100,12 @@ public partial class LogViewer : UserControl
     }
 
     /// <summary>
-    /// Tracks whether the user is currently following the log tail.
+    /// Follows the log tail while the current scroll position is close enough to the end.
     /// </summary>
     private void ScrollHost_ScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
-        _shouldAutoScroll = IsAtBottom();
-    }
-
-    /// <summary>
-    /// Resets follow-tail only when the logical log source really changes, which is the user's expected behavior when
-    /// switching tabs or selecting a different task.
-    /// </summary>
-    private void HandleSourceKeyChanged(string? previousSourceKey, string? currentSourceKey)
-    {
-        if (string.Equals(previousSourceKey, currentSourceKey, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        _shouldAutoScroll = true;
-        ScrollToEnd();
+        double remaining = ScrollHost.Extent.Height - ScrollHost.Viewport.Height - ScrollHost.Offset.Y;
+        _shouldAutoScroll = remaining <= AutoScrollTolerance;
     }
 
     /// <summary>
@@ -129,7 +117,6 @@ public partial class LogViewer : UserControl
         if (_observedEntriesCollection != null)
         {
             _observedEntriesCollection.CollectionChanged -= HandleEntriesCollectionChanged;
-            _observedEntriesCollection = null;
         }
 
         _observedEntriesCollection = entries as INotifyCollectionChanged;
@@ -145,12 +132,10 @@ public partial class LogViewer : UserControl
     /// </summary>
     private void HandleEntriesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (!_shouldAutoScroll || e.Action != NotifyCollectionChangedAction.Add)
+        if (_shouldAutoScroll && e.Action == NotifyCollectionChangedAction.Add)
         {
-            return;
+            ScrollToEnd();
         }
-
-        ScrollToEnd();
     }
 
     /// <summary>
@@ -158,29 +143,6 @@ public partial class LogViewer : UserControl
     /// </summary>
     private void ScrollToEnd()
     {
-        Dispatcher.UIThread.Post(() => this.FindControl<ScrollViewer>("ScrollHost")?.ScrollToEnd());
-    }
-
-    /// <summary>
-    /// Returns whether the current scroll position is close enough to the end to count as follow-tail mode.
-    /// </summary>
-    private bool IsAtBottom()
-    {
-        ScrollViewer? scrollHost = this.FindControl<ScrollViewer>("ScrollHost");
-        if (scrollHost == null)
-        {
-            return true;
-        }
-
-        double remaining = scrollHost.Extent.Height - scrollHost.Viewport.Height - scrollHost.Offset.Y;
-        return remaining <= AutoScrollTolerance;
-    }
-
-    /// <summary>
-    /// Loads the compiled Avalonia markup for the log viewer.
-    /// </summary>
-    private void InitializeComponent()
-    {
-        AvaloniaXamlLoader.Load(this);
+        Dispatcher.UIThread.Post(ScrollHost.ScrollToEnd);
     }
 }

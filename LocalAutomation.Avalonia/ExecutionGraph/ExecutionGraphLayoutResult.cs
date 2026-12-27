@@ -37,7 +37,7 @@ internal sealed class ExecutionGraphLayoutResult
     }
 
     /// <summary>
-    /// Gets the laid out node rectangles and hierarchy metrics keyed by visible task id.
+    /// Gets the laid out node rectangles and container roles keyed by visible task id.
     /// </summary>
     public IReadOnlyDictionary<RuntimeExecutionTaskId, ExecutionNodeLayout> NodeLayouts { get; }
 
@@ -63,17 +63,9 @@ internal sealed class ExecutionGraphLayoutResult
 }
 
 /// <summary>
-/// Stores the laid out rectangle and hierarchy metadata for one visible graph node.
+/// Stores the laid out rectangle and container role for one visible graph node.
 /// </summary>
-internal sealed record ExecutionNodeLayout(
-    double X,
-    double Y,
-    double Width,
-    double Height,
-    bool IsContainer,
-    int DirectChildCount,
-    int DescendantTaskCount,
-    string SummaryText)
+internal sealed record ExecutionNodeLayout(double X, double Y, double Width, double Height, bool IsContainer)
 {
     /// <summary>
     /// Gets the default placeholder layout used before the first layout pass assigns real bounds.
@@ -83,15 +75,7 @@ internal sealed record ExecutionNodeLayout(
         Y: 0,
         Width: ExecutionGraphLayoutSettings.NodeMinWidth,
         Height: ExecutionGraphLayoutSettings.NodeHeight,
-        IsContainer: false,
-        DirectChildCount: 0,
-        DescendantTaskCount: 0,
-        SummaryText: string.Empty);
-
-    /// <summary>
-    /// Gets the rectangle occupied by the laid out node.
-    /// </summary>
-    public ExecutionGraphRect Bounds => new(X, Y, Width, Height);
+        IsContainer: false);
 }
 
 /// <summary>

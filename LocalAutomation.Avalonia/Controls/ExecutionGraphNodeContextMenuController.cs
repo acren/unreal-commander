@@ -56,9 +56,11 @@ internal sealed class ExecutionGraphNodeContextMenuController
     /// </summary>
     private ContextMenu CreateNodeContextMenu(Control control, Action<ExecutionNodeViewModel> selectNode)
     {
-        MenuItem copyNameItem = CreateNodeActionMenuItem("Copy Name", async (_, e) => await HandleCopyNameMenuItemClickAsync(control, selectNode, e));
-        MenuItem copyPathItem = CreateNodeActionMenuItem("Copy Path", async (_, e) => await HandleCopyPathMenuItemClickAsync(control, selectNode, e));
-        MenuItem copyLogPathItem = CreateNodeActionMenuItem("Copy Log File Path", async (_, e) => await HandleCopyLogPathMenuItemClickAsync(control, selectNode, e));
+        MenuItem copyNameItem = CreateNodeActionMenuItem("Copy Name", control, selectNode,
+            node => CopyTextAsync(node.Task.Title, $"Copied task name '{node.Task.Title}'."));
+        MenuItem copyPathItem = CreateNodeActionMenuItem("Copy Path", control, selectNode,
+            node => CopyTextAsync(node.Task.DisplayPath, $"Copied task path for '{node.Task.Title}'."));
+        MenuItem copyLogPathItem = CreateNodeActionMenuItem("Copy Log File Path", control, selectNode, CopyLogPathAsync);
 
         ContextMenu menu = new()
         {
@@ -85,52 +87,28 @@ internal sealed class ExecutionGraphNodeContextMenuController
     }
 
     /// <summary>
-    /// Creates one context-menu item and attaches the action handler that owns its behavior.
+    /// Creates one context-menu item that selects the node currently bound to the control and then runs the action on it.
     /// </summary>
-    private static MenuItem CreateNodeActionMenuItem(string header, EventHandler<RoutedEventArgs> clickHandler)
+    private static MenuItem CreateNodeActionMenuItem(
+        string header,
+        Control control,
+        Action<ExecutionNodeViewModel> selectNode,
+        Func<ExecutionNodeViewModel, Task> action)
     {
         MenuItem menuItem = new() { Header = header };
-        menuItem.Click += clickHandler;
+        menuItem.Click += async (_, e) =>
+        {
+            e.Handled = true;
+            await action(SelectCurrentNode(control, selectNode));
+        };
         return menuItem;
     }
 
     /// <summary>
-    /// Selects the bound node and copies its short task title to the current window clipboard.
+    /// Exports the node's scoped runtime log to a temp file, and copies that file path to the clipboard.
     /// </summary>
-    private async Task HandleCopyNameMenuItemClickAsync(Control control, Action<ExecutionNodeViewModel> selectNode, RoutedEventArgs e)
+    private async Task CopyLogPathAsync(ExecutionNodeViewModel node)
     {
-        e.Handled = true;
-        ExecutionNodeViewModel node = SelectCurrentNode(control, selectNode);
-        if (!await TryCopyTextAsync(node.Task.Title))
-        {
-            return;
-        }
-
-        _setStatus($"Copied task name '{node.Task.Title}'.");
-    }
-
-    /// <summary>
-    /// Selects the bound node and copies its human-readable ancestor path to the current window clipboard.
-    /// </summary>
-    private async Task HandleCopyPathMenuItemClickAsync(Control control, Action<ExecutionNodeViewModel> selectNode, RoutedEventArgs e)
-    {
-        e.Handled = true;
-        ExecutionNodeViewModel node = SelectCurrentNode(control, selectNode);
-        if (!await TryCopyTextAsync(node.Task.DisplayPath))
-        {
-            return;
-        }
-
-        _setStatus($"Copied task path for '{node.Task.Title}'.");
-    }
-
-    /// <summary>
-    /// Selects the bound node, exports its scoped runtime log to a temp file, and copies that file path to the clipboard.
-    /// </summary>
-    private async Task HandleCopyLogPathMenuItemClickAsync(Control control, Action<ExecutionNodeViewModel> selectNode, RoutedEventArgs e)
-    {
-        e.Handled = true;
-        ExecutionNodeViewModel node = SelectCurrentNode(control, selectNode);
         ExecutionSessionLog? sessionLog = _getCurrentSessionLog();
         if (sessionLog == null)
         {
@@ -150,11 +128,13 @@ internal sealed class ExecutionGraphNodeContextMenuController
     }
 
     /// <summary>
-    /// Selects the node currently bound to a retained control and returns that same node for follow-up action logic.
+    /// Selects the node currently bound to a retained control and returns that same node for follow-up action logic. Fails
+    /// visibly when interaction reaches an unbound node.
     /// </summary>
     private static ExecutionNodeViewModel SelectCurrentNode(Control control, Action<ExecutionNodeViewModel> selectNode)
     {
-        ExecutionNodeViewModel node = GetRequiredCurrentNode(control);
+        ExecutionNodeViewModel node = TryGetCurrentNode(control)
+            ?? throw new InvalidOperationException($"{control.GetType().Name} requires an {nameof(ExecutionNodeViewModel)} data context before graph-node actions can run.");
         selectNode(node);
         return node;
     }
@@ -165,15 +145,6 @@ internal sealed class ExecutionGraphNodeContextMenuController
     private static ExecutionNodeViewModel? TryGetCurrentNode(Control control)
     {
         return control.DataContext as ExecutionNodeViewModel;
-    }
-
-    /// <summary>
-    /// Returns the node currently bound to a retained control and fails visibly when interaction reaches an unbound node.
-    /// </summary>
-    private static ExecutionNodeViewModel GetRequiredCurrentNode(Control control)
-    {
-        return TryGetCurrentNode(control)
-            ?? throw new InvalidOperationException($"{control.GetType().Name} requires an {nameof(ExecutionNodeViewModel)} data context before graph-node actions can run.");
     }
 
     /// <summary>
@@ -191,18 +162,18 @@ internal sealed class ExecutionGraphNodeContextMenuController
     }
 
     /// <summary>
-    /// Copies plain text to the current window clipboard when clipboard access is available.
+    /// Copies plain text to the current window clipboard and reports the given status when clipboard access is available.
     /// </summary>
-    private async Task<bool> TryCopyTextAsync(string text)
+    private async Task CopyTextAsync(string text, string copiedStatus)
     {
         IClipboard? clipboard = GetClipboardOrReportUnavailable();
         if (clipboard == null)
         {
-            return false;
+            return;
         }
 
         await clipboard.SetTextAsync(text);
-        return true;
+        _setStatus(copiedStatus);
     }
 
     /// <summary>

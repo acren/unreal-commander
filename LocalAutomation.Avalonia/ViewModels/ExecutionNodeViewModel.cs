@@ -77,50 +77,32 @@ public sealed class ExecutionNodeViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Applies the latest layout snapshot produced by the dedicated graph-layout layer.
+    /// Applies the latest layout snapshot produced by the dedicated graph-layout layer and raises only the properties
+    /// that differ from the previous snapshot.
     /// </summary>
     internal void ApplyLayout(ExecutionNodeLayout layout)
     {
-        if (layout == null)
-        {
-            throw new ArgumentNullException(nameof(layout));
-        }
+        ArgumentNullException.ThrowIfNull(layout);
 
         ExecutionNodeLayout previousLayout = _layout;
-        if (layout.Equals(previousLayout))
-        {
-            return;
-        }
+        _layout = layout;
 
-        bool boundsChanged = Math.Abs(previousLayout.X - layout.X) > 0.001 ||
+        // The canvas and edges read the bounds together, so a change of one value raises all of them.
+        if (Math.Abs(previousLayout.X - layout.X) > 0.001 ||
             Math.Abs(previousLayout.Y - layout.Y) > 0.001 ||
             Math.Abs(previousLayout.Width - layout.Width) > 0.001 ||
-            Math.Abs(previousLayout.Height - layout.Height) > 0.001;
-        bool containerChanged = previousLayout.IsContainer != layout.IsContainer;
-
-        _layout = layout;
-        if (boundsChanged)
+            Math.Abs(previousLayout.Height - layout.Height) > 0.001)
         {
-            RaiseBoundsChanged();
+            RaisePropertyChanged(nameof(X));
+            RaisePropertyChanged(nameof(Y));
+            RaisePropertyChanged(nameof(Width));
+            RaisePropertyChanged(nameof(Height));
         }
 
-        if (!containerChanged)
+        if (previousLayout.IsContainer != layout.IsContainer)
         {
-            return;
+            RaisePropertyChanged(nameof(IsContainer));
         }
-
-        RaisePropertyChanged(nameof(IsContainer));
-    }
-
-    /// <summary>
-    /// Raises the derived geometry properties used by the canvas and edges.
-    /// </summary>
-    private void RaiseBoundsChanged()
-    {
-        RaisePropertyChanged(nameof(X));
-        RaisePropertyChanged(nameof(Y));
-        RaisePropertyChanged(nameof(Width));
-        RaisePropertyChanged(nameof(Height));
     }
 
 }

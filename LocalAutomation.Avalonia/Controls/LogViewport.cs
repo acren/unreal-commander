@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Globalization;
 using System.Linq;
-using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -34,6 +33,8 @@ public sealed class LogViewport : Control
     private static readonly IBrush HoverFallbackBrush = new SolidColorBrush(Color.Parse("#20262C"));
     private static readonly IBrush SelectionAccentFallbackBrush = new SolidColorBrush(Color.Parse("#AEB9C5"));
     private static readonly IBrush HitTestBrush = Brushes.Transparent;
+    // The pair must come first, so that a Windows line ending counts as one break.
+    private static readonly string[] LineBreaks = ["\r\n", "\n", "\r"];
     private static readonly IReadOnlyDictionary<string, IBrush> MessageBrushes = new Dictionary<string, IBrush>(StringComparer.OrdinalIgnoreCase)
     {
         ["#E65050"] = new SolidColorBrush(Color.Parse("#E65050")),
@@ -49,8 +50,8 @@ public sealed class LogViewport : Control
     private double _cachedLayoutWidth = double.NaN;
     private double _totalHeight;
     private int? _selectionAnchorIndex;
-    private int? _selectionStartIndex;
-    private int? _selectionEndIndex;
+    // The first and last selected row, both inclusive.
+    private (int Start, int End)? _selection;
     private int? _hoveredRowIndex;
     private bool _isDraggingSelection;
     private ScrollViewer? _owningScrollViewer;
@@ -60,11 +61,6 @@ public sealed class LogViewport : Control
     /// </summary>
     public static readonly StyledProperty<IReadOnlyList<LogEntryViewModel>?> EntriesProperty =
         AvaloniaProperty.Register<LogViewport, IReadOnlyList<LogEntryViewModel>?>(nameof(Entries));
-
-    /// <summary>
-    /// Raised whenever the user selection changes so the host can enable copy commands.
-    /// </summary>
-    public event EventHandler? SelectionChanged;
 
     static LogViewport()
     {
@@ -206,14 +202,9 @@ public sealed class LogViewport : Control
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        UpdateHoveredRow(e.GetPosition(this));
-        if (!_isDraggingSelection || _selectionAnchorIndex == null)
-        {
-            return;
-        }
-
         int? rowIndex = GetRowIndexAtPoint(e.GetPosition(this));
-        if (rowIndex == null)
+        SetHoveredRow(rowIndex);
+        if (!_isDraggingSelection || _selectionAnchorIndex == null || rowIndex == null)
         {
             return;
         }
@@ -289,7 +280,6 @@ public sealed class LogViewport : Control
         if (_entriesCollection != null)
         {
             _entriesCollection.CollectionChanged -= HandleEntriesCollectionChanged;
-            _entriesCollection = null;
         }
 
         _entries = entries;
@@ -383,8 +373,7 @@ public sealed class LogViewport : Control
     /// </summary>
     private double MeasureEntryHeight(LogEntryViewModel entry, double layoutWidth)
     {
-        int wrappedLineCount = WrapEntry(entry, layoutWidth).Count;
-        return Math.Max(1, wrappedLineCount) * LineHeight + (VerticalPadding * 2);
+        return WrapEntry(entry, layoutWidth).Count * LineHeight + (VerticalPadding * 2);
     }
 
     /// <summary>
@@ -394,40 +383,28 @@ public sealed class LogViewport : Control
     {
         DrawRowBackground(context, rowBounds, rowIndex);
 
-        IReadOnlyList<string> wrappedLines = WrapEntry(entry, layoutWidth);
-        double timestampX = SelectionGutterWidth;
         double messageX = SelectionGutterWidth + _timestampColumnWidth + HorizontalGap;
         double lineY = rowBounds.Top + VerticalPadding;
-        for (int lineIndex = 0; lineIndex < wrappedLines.Count; lineIndex++)
+        DrawText(context, $"[{entry.TimestampText}]", TimestampBrush, new Point(SelectionGutterWidth, lineY));
+        foreach (string wrappedLine in WrapEntry(entry, layoutWidth))
         {
-            if (lineIndex == 0)
-            {
-                DrawText(context, $"[{entry.TimestampText}]", TimestampBrush, new Point(timestampX, lineY));
-            }
-
-            DrawText(context, wrappedLines[lineIndex], ResolveMessageBrush(entry.Foreground), new Point(messageX, lineY));
+            DrawText(context, wrappedLine, ResolveMessageBrush(entry.Foreground), new Point(messageX, lineY));
             lineY += LineHeight;
         }
     }
 
     /// <summary>
     /// Wraps one entry into viewport-width-aware display lines using the fixed-width font metrics instead of asking the
-    /// text engine to process the whole giant message in a single wrapped layout.
+    /// text engine to process the whole giant message in a single wrapped layout. The result always has at least one line.
     /// </summary>
     private IReadOnlyList<string> WrapEntry(LogEntryViewModel entry, double layoutWidth)
     {
         double availableMessageWidth = Math.Max(1, layoutWidth - SelectionGutterWidth - _timestampColumnWidth - HorizontalGap);
         int maxCharactersPerLine = Math.Max(1, (int)Math.Floor(availableMessageWidth / _characterWidth));
         List<string> wrappedLines = new();
-        string normalizedMessage = entry.Message.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-        foreach (string physicalLine in normalizedMessage.Split('\n'))
+        foreach (string physicalLine in entry.Message.Split(LineBreaks, StringSplitOptions.None))
         {
             AppendWrappedPhysicalLine(wrappedLines, physicalLine, maxCharactersPerLine);
-        }
-
-        if (wrappedLines.Count == 0)
-        {
-            wrappedLines.Add(string.Empty);
         }
 
         return wrappedLines;
@@ -439,22 +416,9 @@ public sealed class LogViewport : Control
     /// </summary>
     private static void AppendWrappedPhysicalLine(List<string> wrappedLines, string physicalLine, int maxCharactersPerLine)
     {
-        if (string.IsNullOrEmpty(physicalLine))
-        {
-            wrappedLines.Add(string.Empty);
-            return;
-        }
-
         int startIndex = 0;
-        while (startIndex < physicalLine.Length)
+        while (physicalLine.Length - startIndex > maxCharactersPerLine)
         {
-            int remainingLength = physicalLine.Length - startIndex;
-            if (remainingLength <= maxCharactersPerLine)
-            {
-                wrappedLines.Add(physicalLine.Substring(startIndex));
-                return;
-            }
-
             int breakLength = FindWrapLength(physicalLine, startIndex, maxCharactersPerLine);
             wrappedLines.Add(physicalLine.Substring(startIndex, breakLength));
             startIndex += breakLength;
@@ -463,24 +427,30 @@ public sealed class LogViewport : Control
                 startIndex++;
             }
         }
+
+        // An empty line still takes one row, but whitespace at the end of a wrapped line does not.
+        if (startIndex == 0 || startIndex < physicalLine.Length)
+        {
+            wrappedLines.Add(physicalLine.Substring(startIndex));
+        }
     }
 
     /// <summary>
-    /// Prefers a nearby whitespace break, but falls back to a hard boundary for very long uninterrupted tokens.
+    /// Prefers a nearby whitespace break, but falls back to a hard boundary for very long uninterrupted tokens. The text
+    /// after the start index must be longer than one line.
     /// </summary>
     private static int FindWrapLength(string text, int startIndex, int maxCharactersPerLine)
     {
-        int candidateEndIndex = Math.Min(text.Length - 1, startIndex + maxCharactersPerLine);
-        int minimumPreferredBreakIndex = startIndex + Math.Max(1, maxCharactersPerLine / 2);
-        for (int index = candidateEndIndex; index >= minimumPreferredBreakIndex; index--)
+        int minimumPreferredLength = Math.Max(1, maxCharactersPerLine / 2);
+        for (int length = maxCharactersPerLine; length >= minimumPreferredLength; length--)
         {
-            if (char.IsWhiteSpace(text[index]))
+            if (char.IsWhiteSpace(text[startIndex + length]))
             {
-                return Math.Max(1, index - startIndex);
+                return length;
             }
         }
 
-        return Math.Max(1, Math.Min(maxCharactersPerLine, text.Length - startIndex));
+        return maxCharactersPerLine;
     }
 
     /// <summary>
@@ -545,16 +515,13 @@ public sealed class LogViewport : Control
     /// </summary>
     private void SetSelection(int anchorIndex, int currentIndex)
     {
-        int newStart = Math.Min(anchorIndex, currentIndex);
-        int newEnd = Math.Max(anchorIndex, currentIndex);
-        if (_selectionStartIndex == newStart && _selectionEndIndex == newEnd)
+        (int Start, int End) newSelection = (Math.Min(anchorIndex, currentIndex), Math.Max(anchorIndex, currentIndex));
+        if (_selection == newSelection)
         {
             return;
         }
 
-        _selectionStartIndex = newStart;
-        _selectionEndIndex = newEnd;
-        SelectionChanged?.Invoke(this, EventArgs.Empty);
+        _selection = newSelection;
         InvalidateVisual();
     }
 
@@ -563,15 +530,13 @@ public sealed class LogViewport : Control
     /// </summary>
     private void ClearSelection()
     {
-        if (_selectionStartIndex == null && _selectionEndIndex == null)
+        if (_selection == null)
         {
             return;
         }
 
         _selectionAnchorIndex = null;
-        _selectionStartIndex = null;
-        _selectionEndIndex = null;
-        SelectionChanged?.Invoke(this, EventArgs.Empty);
+        _selection = null;
         InvalidateVisual();
     }
 
@@ -598,24 +563,20 @@ public sealed class LogViewport : Control
         if (_entries == null || _entries.Count == 0)
         {
             _selectionAnchorIndex = null;
-            _selectionStartIndex = null;
-            _selectionEndIndex = null;
+            _selection = null;
             return;
         }
 
-        if (_selectionAnchorIndex != null)
+        // Row indexes are never negative, so only the end of the collection can cut them off.
+        int lastIndex = _entries.Count - 1;
+        if (_selectionAnchorIndex is { } anchorIndex)
         {
-            _selectionAnchorIndex = Math.Clamp(_selectionAnchorIndex.Value, 0, _entries.Count - 1);
+            _selectionAnchorIndex = Math.Min(anchorIndex, lastIndex);
         }
 
-        if (_selectionStartIndex != null)
+        if (_selection is { } selection)
         {
-            _selectionStartIndex = Math.Clamp(_selectionStartIndex.Value, 0, _entries.Count - 1);
-        }
-
-        if (_selectionEndIndex != null)
-        {
-            _selectionEndIndex = Math.Clamp(_selectionEndIndex.Value, 0, _entries.Count - 1);
+            _selection = (Math.Min(selection.Start, lastIndex), Math.Min(selection.End, lastIndex));
         }
     }
 
@@ -624,10 +585,7 @@ public sealed class LogViewport : Control
     /// </summary>
     private bool IsRowSelected(int rowIndex)
     {
-        return _selectionStartIndex != null &&
-               _selectionEndIndex != null &&
-               rowIndex >= _selectionStartIndex.Value &&
-               rowIndex <= _selectionEndIndex.Value;
+        return _selection is { } selection && rowIndex >= selection.Start && rowIndex <= selection.End;
     }
 
     /// <summary>
@@ -669,27 +627,16 @@ public sealed class LogViewport : Control
     /// </summary>
     private string BuildSelectedText()
     {
-        if (_entries == null || _selectionStartIndex == null || _selectionEndIndex == null)
+        if (_entries == null || _selection is not { } selection)
         {
             return string.Empty;
         }
 
-        StringBuilder builder = new();
-        for (int index = _selectionStartIndex.Value; index <= _selectionEndIndex.Value && index < _entries.Count; index++)
-        {
-            LogEntryViewModel entry = _entries[index];
-            if (builder.Length > 0)
-            {
-                builder.AppendLine();
-            }
-
-            builder.Append('[');
-            builder.Append(entry.TimestampText);
-            builder.Append("] ");
-            builder.Append(entry.Message);
-        }
-
-        return builder.ToString();
+        IEnumerable<string> selectedLines = _entries
+            .Skip(selection.Start)
+            .Take(selection.End - selection.Start + 1)
+            .Select(entry => $"[{entry.TimestampText}] {entry.Message}");
+        return string.Join(Environment.NewLine, selectedLines);
     }
 
     /// <summary>
@@ -733,16 +680,8 @@ public sealed class LogViewport : Control
     }
 
     /// <summary>
-    /// Updates the hovered row from a pointer position so the viewport can show a subtle hover preview distinct from
-    /// the stronger selection treatment.
-    /// </summary>
-    private void UpdateHoveredRow(Point point)
-    {
-        SetHoveredRow(GetRowIndexAtPoint(point));
-    }
-
-    /// <summary>
-    /// Stores the hovered row index and repaints only when the hover target changes.
+    /// Stores the hovered row index, so the viewport can show a subtle hover preview distinct from the stronger selection
+    /// treatment, and repaints only when the hover target changes.
     /// </summary>
     private void SetHoveredRow(int? rowIndex)
     {

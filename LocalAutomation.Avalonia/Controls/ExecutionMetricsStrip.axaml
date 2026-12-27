@@ -16,7 +16,7 @@
                 Padding="8,4"
                 VerticalAlignment="Center">
             <TextBlock Classes="muted metric-pill-text"
-                       Text="{Binding Duration, RelativeSource={RelativeSource AncestorType=controls:ExecutionMetricsStrip}, Converter={StaticResource DurationTextConverter}, StringFormat='TIME {0}'}" />
+                       Text="{Binding Metrics.Duration, RelativeSource={RelativeSource AncestorType=controls:ExecutionMetricsStrip}, Converter={StaticResource DurationTextConverter}, StringFormat='TIME {0}'}" />
         </Border>
         <!-- WARN and ERR keep the existing metric counts while button semantics make each badge a log filter affordance. -->
         <Button Classes="metric-filter-pill warning-accent"
@@ -24,16 +24,16 @@
                 Click="WarningFilter_Click"
                 VerticalAlignment="Center">
             <TextBlock Classes="muted metric-pill-text"
-                       Classes.warning-accent="{Binding HasWarnings, RelativeSource={RelativeSource AncestorType=controls:ExecutionMetricsStrip}}"
-                       Text="{Binding WarningCount, RelativeSource={RelativeSource AncestorType=controls:ExecutionMetricsStrip}, StringFormat='WARN {0}'}" />
+                       Classes.warning-accent="{Binding Metrics.HasWarnings, RelativeSource={RelativeSource AncestorType=controls:ExecutionMetricsStrip}}"
+                       Text="{Binding Metrics.WarningCount, RelativeSource={RelativeSource AncestorType=controls:ExecutionMetricsStrip}, StringFormat='WARN {0}'}" />
         </Button>
         <Button Classes="metric-filter-pill error-accent"
                 Classes.active="{Binding IsErrorFilterActive, RelativeSource={RelativeSource AncestorType=controls:ExecutionMetricsStrip}}"
                 Click="ErrorFilter_Click"
                 VerticalAlignment="Center">
             <TextBlock Classes="muted metric-pill-text"
-                       Classes.error-accent="{Binding HasErrors, RelativeSource={RelativeSource AncestorType=controls:ExecutionMetricsStrip}}"
-                       Text="{Binding ErrorCount, RelativeSource={RelativeSource AncestorType=controls:ExecutionMetricsStrip}, StringFormat='ERR {0}'}" />
+                       Classes.error-accent="{Binding Metrics.HasErrors, RelativeSource={RelativeSource AncestorType=controls:ExecutionMetricsStrip}}"
+                       Text="{Binding Metrics.ErrorCount, RelativeSource={RelativeSource AncestorType=controls:ExecutionMetricsStrip}, StringFormat='ERR {0}'}" />
         </Button>
     </StackPanel>
 </UserControl>

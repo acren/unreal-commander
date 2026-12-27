@@ -147,9 +147,9 @@ public static class PropertyGridTypeDescriptorRegistrar
                 return propertyType.GetElementType();
             }
 
-            if (propertyType.IsGenericType && propertyType.GetGenericArguments().Length == 1)
+            if (propertyType.GetGenericArguments() is [Type itemType])
             {
-                return propertyType.GetGenericArguments()[0];
+                return itemType;
             }
 
             Type? genericEnumerable = propertyType.GetInterfaces()
@@ -162,10 +162,9 @@ public static class PropertyGridTypeDescriptorRegistrar
     /// Projects a choice-backed selection property into a PropertyModels checked-list while keeping the runtime option
     /// property as the source of truth for command preview, validation, and persistence.
     /// </summary>
-    private sealed class ChoiceCollectionPropertyDescriptor<T> : PropertyDescriptor
+    private sealed class ChoiceCollectionPropertyDescriptor<T> : AttributeMergingPropertyDescriptor
     {
         private readonly ConditionalWeakTable<object, ChoiceCollectionBinding<T>> _bindings = new();
-        private readonly PropertyDescriptor _inner;
         private readonly IChoiceCollectionSource _source;
 
         /// <summary>
@@ -174,31 +173,15 @@ public static class PropertyGridTypeDescriptorRegistrar
         public ChoiceCollectionPropertyDescriptor(PropertyDescriptor inner, ChoiceCollectionSourceAttribute choiceCollectionSource)
             : base(inner)
         {
-            _inner = inner ?? throw new ArgumentNullException(nameof(inner));
             _source = CreateSource(choiceCollectionSource);
         }
-
-        /// <summary>
-        /// Returns whether the wrapped property can be reset through the property grid.
-        /// </summary>
-        public override bool CanResetValue(object component) => _inner.CanResetValue(component);
-
-        /// <summary>
-        /// Gets the owning component type declared by the original runtime property.
-        /// </summary>
-        public override Type ComponentType => _inner.ComponentType;
 
         /// <summary>
         /// Returns the current checklist projection for the provided runtime component.
         /// </summary>
         public override object? GetValue(object? component)
         {
-            if (component == null)
-            {
-                return null;
-            }
-
-            return GetBinding(component).CheckedList;
+            return component == null ? null : GetBinding(component).CheckedList;
         }
 
         /// <summary>
@@ -210,11 +193,6 @@ public static class PropertyGridTypeDescriptorRegistrar
         /// Exposes the PropertyModels checked-list type so the generic property grid picks its checklist editor.
         /// </summary>
         public override Type PropertyType => typeof(CheckedList<T>);
-
-        /// <summary>
-        /// Delegates reset behavior to the original runtime property.
-        /// </summary>
-        public override void ResetValue(object component) => _inner.ResetValue(component);
 
         /// <summary>
         /// Replaces the current checklist projection and synchronizes its selected items back into the runtime property
@@ -229,7 +207,7 @@ public static class PropertyGridTypeDescriptorRegistrar
 
             if (value is not CheckedList<T> checkedList)
             {
-                throw new ArgumentException($"Property '{_inner.ComponentType.FullName}.{_inner.Name}' expects a value of type {typeof(CheckedList<T>).FullName}.", nameof(value));
+                throw new ArgumentException($"Property '{ComponentType.FullName}.{Name}' expects a value of type {typeof(CheckedList<T>).FullName}.", nameof(value));
             }
 
             GetBinding(component).ReplaceCheckedList(checkedList);
@@ -237,20 +215,10 @@ public static class PropertyGridTypeDescriptorRegistrar
         }
 
         /// <summary>
-        /// Delegates serialization checks to the original runtime property descriptor.
-        /// </summary>
-        public override bool ShouldSerializeValue(object component) => _inner.ShouldSerializeValue(component);
-
-        /// <summary>
         /// Creates the choice source declared by the runtime attribute and validates its contract once.
         /// </summary>
         private static IChoiceCollectionSource CreateSource(ChoiceCollectionSourceAttribute choiceCollectionSource)
         {
-            if (choiceCollectionSource == null)
-            {
-                throw new ArgumentNullException(nameof(choiceCollectionSource));
-            }
-
             if (!typeof(IChoiceCollectionSource).IsAssignableFrom(choiceCollectionSource.SourceType))
             {
                 throw new InvalidOperationException($"Choice source '{choiceCollectionSource.SourceType.FullName}' must implement {nameof(IChoiceCollectionSource)}.");
@@ -265,15 +233,9 @@ public static class PropertyGridTypeDescriptorRegistrar
         /// </summary>
         private ChoiceCollectionBinding<T> GetBinding(object component)
         {
-            return _bindings.GetValue(component, CreateBinding);
-        }
-
-        /// <summary>
-        /// Creates one component-specific binding that keeps the checklist projection and runtime selection property in sync.
-        /// </summary>
-        private ChoiceCollectionBinding<T> CreateBinding(object component)
-        {
-            return new ChoiceCollectionBinding<T>(component, _inner, _source, () => OnValueChanged(component, EventArgs.Empty));
+            return _bindings.GetValue(
+                component,
+                owner => new ChoiceCollectionBinding<T>(owner, Inner, _source, () => OnValueChanged(owner, EventArgs.Empty)));
         }
     }
 
@@ -293,13 +255,18 @@ public static class PropertyGridTypeDescriptorRegistrar
         /// </summary>
         public ChoiceCollectionBinding(object component, PropertyDescriptor propertyDescriptor, IChoiceCollectionSource source, Action raiseValueChanged)
         {
-            _component = component ?? throw new ArgumentNullException(nameof(component));
-            _propertyDescriptor = propertyDescriptor ?? throw new ArgumentNullException(nameof(propertyDescriptor));
-            _source = source ?? throw new ArgumentNullException(nameof(source));
-            _raiseValueChanged = raiseValueChanged ?? throw new ArgumentNullException(nameof(raiseValueChanged));
+            _component = component;
+            _propertyDescriptor = propertyDescriptor;
+            _source = source;
+            _raiseValueChanged = raiseValueChanged;
             CheckedList = CreateCheckedList();
-            SubscribeToCheckedList(CheckedList);
-            AddOwnerPropertyChangedSubscription();
+            CheckedList.SelectionChanged += HandleSelectionChanged;
+
+            // External writes to the runtime property refresh the cached checklist projection.
+            if (_component is INotifyPropertyChanged notifyPropertyChanged)
+            {
+                notifyPropertyChanged.PropertyChanged += HandleOwnerPropertyChanged;
+            }
         }
 
         /// <summary>
@@ -312,19 +279,12 @@ public static class PropertyGridTypeDescriptorRegistrar
         /// </summary>
         public void ReplaceCheckedList(CheckedList<T> checkedList)
         {
-            if (checkedList == null)
-            {
-                throw new ArgumentNullException(nameof(checkedList));
-            }
-
             if (ReferenceEquals(CheckedList, checkedList))
             {
                 return;
             }
 
-            UnsubscribeFromCheckedList(CheckedList);
-            CheckedList = checkedList;
-            SubscribeToCheckedList(CheckedList);
+            SwapCheckedList(checkedList);
             SyncSourceListFromCheckedList();
         }
 
@@ -344,10 +304,19 @@ public static class PropertyGridTypeDescriptorRegistrar
                 return;
             }
 
-            UnsubscribeFromCheckedList(CheckedList);
-            CheckedList = CreateCheckedList();
-            SubscribeToCheckedList(CheckedList);
+            SwapCheckedList(CreateCheckedList());
             _raiseValueChanged();
+        }
+
+        /// <summary>
+        /// Moves the selection subscription to a new checklist projection, so only edits to the current projection update
+        /// the runtime property.
+        /// </summary>
+        private void SwapCheckedList(CheckedList<T> checkedList)
+        {
+            CheckedList.SelectionChanged -= HandleSelectionChanged;
+            CheckedList = checkedList;
+            CheckedList.SelectionChanged += HandleSelectionChanged;
         }
 
         /// <summary>
@@ -365,48 +334,8 @@ public static class PropertyGridTypeDescriptorRegistrar
         private CheckedList<T> CreateCheckedList()
         {
             T[] availableChoices = _source.GetChoices(_component, _propertyDescriptor.Name).Cast<T>().ToArray();
-            T[] selectedChoices = GetSelectedItems().ToArray();
+            T[] selectedChoices = (_propertyDescriptor.GetValue(_component) as IEnumerable)?.Cast<T>().ToArray() ?? Array.Empty<T>();
             return new CheckedList<T>(availableChoices, selectedChoices);
-        }
-
-        /// <summary>
-        /// Returns the currently selected items from the runtime property value.
-        /// </summary>
-        private IEnumerable<T> GetSelectedItems()
-        {
-            if (_propertyDescriptor.GetValue(_component) is not IEnumerable selectedItems)
-            {
-                return Enumerable.Empty<T>();
-            }
-
-            return selectedItems.Cast<T>();
-        }
-
-        /// <summary>
-        /// Hooks property-changed notifications so external writes refresh the cached checklist projection.
-        /// </summary>
-        private void AddOwnerPropertyChangedSubscription()
-        {
-            if (_component is INotifyPropertyChanged notifyPropertyChanged)
-            {
-                notifyPropertyChanged.PropertyChanged += HandleOwnerPropertyChanged;
-            }
-        }
-
-        /// <summary>
-        /// Subscribes to checklist selection changes so UI edits immediately update the runtime property.
-        /// </summary>
-        private void SubscribeToCheckedList(CheckedList<T> checkedList)
-        {
-            checkedList.SelectionChanged += HandleSelectionChanged;
-        }
-
-        /// <summary>
-        /// Unsubscribes from checklist selection changes before the checklist projection is replaced.
-        /// </summary>
-        private void UnsubscribeFromCheckedList(CheckedList<T> checkedList)
-        {
-            checkedList.SelectionChanged -= HandleSelectionChanged;
         }
 
         /// <summary>
@@ -432,13 +361,7 @@ public static class PropertyGridTypeDescriptorRegistrar
         /// </summary>
         private object CreateReplacementValue(T[] selectedItems)
         {
-            Type propertyType = _propertyDescriptor.PropertyType;
-            if (propertyType.IsArray)
-            {
-                return selectedItems;
-            }
-
-            if (propertyType.IsAssignableFrom(selectedItems.GetType()))
+            if (_propertyDescriptor.PropertyType.IsAssignableFrom(typeof(T[])))
             {
                 return selectedItems;
             }
@@ -460,28 +383,31 @@ public static class PropertyGridTypeDescriptorRegistrar
 
     /// <summary>
     /// Layers extra Avalonia-only attributes on top of an existing descriptor while delegating all value access and
-    /// editing behavior to the original property implementation.
+    /// editing behavior to the original property implementation. Derived descriptors override only what they change.
     /// </summary>
-    private sealed class AttributeMergingPropertyDescriptor : PropertyDescriptor
+    private class AttributeMergingPropertyDescriptor : PropertyDescriptor
     {
-        private readonly PropertyDescriptor _inner;
-
         /// <summary>
         /// Creates a wrapper that preserves the original descriptor behavior and appends extra UI attributes.
         /// </summary>
         public AttributeMergingPropertyDescriptor(PropertyDescriptor inner, params Attribute[] extraAttributes)
             : base(inner, extraAttributes)
         {
-            _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+            Inner = inner;
         }
 
-        public override bool CanResetValue(object component) => _inner.CanResetValue(component);
-        public override Type ComponentType => _inner.ComponentType;
-        public override object? GetValue(object? component) => _inner.GetValue(component);
-        public override bool IsReadOnly => _inner.IsReadOnly;
-        public override Type PropertyType => _inner.PropertyType;
-        public override void ResetValue(object component) => _inner.ResetValue(component);
-        public override void SetValue(object? component, object? value) => _inner.SetValue(component, value);
-        public override bool ShouldSerializeValue(object component) => _inner.ShouldSerializeValue(component);
+        /// <summary>
+        /// Gets the original property descriptor.
+        /// </summary>
+        protected PropertyDescriptor Inner { get; }
+
+        public override bool CanResetValue(object component) => Inner.CanResetValue(component);
+        public override Type ComponentType => Inner.ComponentType;
+        public override object? GetValue(object? component) => Inner.GetValue(component);
+        public override bool IsReadOnly => Inner.IsReadOnly;
+        public override Type PropertyType => Inner.PropertyType;
+        public override void ResetValue(object component) => Inner.ResetValue(component);
+        public override void SetValue(object? component, object? value) => Inner.SetValue(component, value);
+        public override bool ShouldSerializeValue(object component) => Inner.ShouldSerializeValue(component);
     }
 }

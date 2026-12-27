@@ -509,7 +509,7 @@
                 </Animation>
             </Style.Animations>
         </Style>
-        <Style Selector="Border.runtime-status-dot.succeeded">
+        <Style Selector="Border.runtime-status-dot.completed">
             <Setter Property="Background" Value="{DynamicResource ExecutionStatusCompletedBrush}" />
             <Setter Property="BoxShadow" Value="0 0 5 0 #557BE37B" />
         </Style>

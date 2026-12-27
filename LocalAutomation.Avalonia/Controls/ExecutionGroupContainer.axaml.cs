@@ -1,7 +1,5 @@
 using System;
 using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Markup.Xaml;
 using LocalAutomation.Avalonia.ExecutionGraph;
 using LocalAutomation.Avalonia.ViewModels;
 
@@ -13,10 +11,6 @@ namespace LocalAutomation.Avalonia.Controls;
 public partial class ExecutionGroupContainer : ExecutionGraphNodeControlBase
 {
     private static readonly double StableFrameHorizontalInset = 4.0;
-    private Border? _clickSurface;
-    private Border? _backgroundShell;
-    private Border? _borderChrome;
-    private Border? _headerShell;
 
     /// <summary>
     /// Identifies the rendered width for the group container. Defaults to NaN so the control can still render naturally
@@ -43,11 +37,7 @@ public partial class ExecutionGroupContainer : ExecutionGraphNodeControlBase
     public ExecutionGroupContainer()
     {
         InitializeComponent();
-        _clickSurface = GetRequiredControl<Border>("ClickSurface");
-        _backgroundShell = GetRequiredControl<Border>("ContainerBackgroundShell");
-        _borderChrome = GetRequiredControl<Border>("ContainerBorderChrome");
-        _headerShell = GetRequiredControl<Border>("HeaderShell");
-        InitializeNodeControl(clickSurfaceName: "ClickSurface", intrinsicHostName: "HeaderIntrinsicHost");
+        InitializeNodeControl(clickSurfaceName: nameof(ClickSurface), intrinsicHostName: nameof(HeaderIntrinsicHost));
     }
 
     /// <summary>
@@ -78,14 +68,6 @@ public partial class ExecutionGroupContainer : ExecutionGraphNodeControlBase
     }
 
     /// <summary>
-    /// Loads the compiled Avalonia markup for the group container.
-    /// </summary>
-    private void InitializeComponent()
-    {
-        AvaloniaXamlLoader.Load(this);
-    }
-
-    /// <summary>
     /// Reapplies status-owned visuals whenever the nested task view model changes in a way that alters semantic chrome.
     /// </summary>
     protected override void HandleObservedTaskPropertyChangedCore(string? propertyName)
@@ -104,12 +86,9 @@ public partial class ExecutionGroupContainer : ExecutionGraphNodeControlBase
     {
         /* Group background layers need the same semantic classes as the frame so disabled groups read as dimmer
            containers across both the body and header surfaces. */
-        ExecutionStatusClasses.ApplyInteractionClasses(_backgroundShell!.Classes, observedNode.IsSelected, isHovered, isPressed);
-        ExecutionStatusClasses.ApplyStatusClasses(_backgroundShell.Classes, observedNode.Task.DisplayStatus);
-        ExecutionStatusClasses.ApplyInteractionClasses(_borderChrome!.Classes, observedNode.IsSelected, isHovered, isPressed);
-        ExecutionStatusClasses.ApplyInteractionClasses(_headerShell!.Classes, observedNode.IsSelected, isHovered, isPressed);
-        ExecutionStatusClasses.ApplyStatusClasses(_headerShell.Classes, observedNode.Task.DisplayStatus);
-        ExecutionStatusClasses.ApplyStatusClasses(_borderChrome.Classes, observedNode.Task.DisplayStatus);
+        ExecutionStatusClasses.ApplyNodeClasses(ContainerBackgroundShell.Classes, observedNode, isHovered, isPressed);
+        ExecutionStatusClasses.ApplyNodeClasses(ContainerBorderChrome.Classes, observedNode, isHovered, isPressed);
+        ExecutionStatusClasses.ApplyNodeClasses(HeaderShell.Classes, observedNode, isHovered, isPressed);
     }
 
     /// <summary>
