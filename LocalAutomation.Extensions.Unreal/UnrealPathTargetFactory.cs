@@ -24,37 +24,13 @@ public sealed class UnrealPathTargetFactory : ITargetFactory
     /// </summary>
     public bool TryCreateTarget(string source, out IOperationTarget? target)
     {
-        if (string.IsNullOrWhiteSpace(source))
-        {
-            target = null;
-            return false;
-        }
-
-        if (ProjectPaths.Instance.IsTargetDirectory(source))
-        {
-            target = new Project(source);
-            return true;
-        }
-
-        if (PluginPaths.Instance.IsTargetDirectory(source))
-        {
-            target = new Plugin(source);
-            return true;
-        }
-
-        if (PackagePaths.Instance.IsTargetDirectory(source))
-        {
-            target = new Package(source);
-            return true;
-        }
-
-        if (EnginePaths.Instance.IsTargetDirectory(source))
-        {
-            target = new Engine(source);
-            return true;
-        }
-
-        target = null;
-        return false;
+        // The first matching layout decides the target type, so the order of the checks is part of the detection.
+        target = string.IsNullOrWhiteSpace(source) ? null
+            : ProjectPaths.Instance.IsTargetDirectory(source) ? new Project(source)
+            : PluginPaths.Instance.IsTargetDirectory(source) ? new Plugin(source)
+            : PackagePaths.Instance.IsTargetDirectory(source) ? new Package(source)
+            : EnginePaths.Instance.IsTargetDirectory(source) ? new Engine(source)
+            : null;
+        return target != null;
     }
 }

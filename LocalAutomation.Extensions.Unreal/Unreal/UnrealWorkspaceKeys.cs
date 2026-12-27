@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using LocalAutomation.Extensions.Unreal.Operations.OperationOptionTypes;
 using LocalAutomation.Runtime;
 using SB.UnrealUtilities;
@@ -20,56 +21,28 @@ namespace LocalAutomation.Extensions.Unreal.Unreal
             Engine engine,
             Project sourceProject,
             string? workspaceNamespace = null,
-            BuildConfiguration? configuration = null,
-            UbtCompiler? compiler = null,
-            UbtCppStandard? cppStandard = null)
+            (BuildConfiguration Configuration, UbtCompiler Compiler, UbtCppStandard CppStandard)? compileSettings = null)
         {
-            _ = engine ?? throw new ArgumentNullException(nameof(engine));
-            _ = sourceProject ?? throw new ArgumentNullException(nameof(sourceProject));
-            string normalizedEnginePath = NormalizeEnginePath(engine);
-            string engineVersion = engine.Version.MajorMinorString;
+            ArgumentNullException.ThrowIfNull(sourceProject);
 
             // All project workspaces are scoped by engine install and source project name; optional dimensions describe why
             // the root exists without turning refreshed source layout into a cache-busting key input.
-            List<string> keyParts = new()
-            {
-                "Unreal",
-                "ProjectWorkspace",
-                normalizedEnginePath,
-                engineVersion,
-                sourceProject.Name
-            };
-            List<KeyValuePair<string, string>> components = new()
-            {
-                Component("Domain", "Unreal"),
-                Component("WorkspaceType", "ProjectWorkspace"),
-                Component("EnginePath", normalizedEnginePath),
-                Component("EngineVersion", engineVersion),
-                Component("ProjectName", sourceProject.Name)
-            };
-
+            List<KeyValuePair<string, string>> components = CreateComponents("ProjectWorkspace", engine);
+            components.Add(new("ProjectName", sourceProject.Name));
             if (workspaceNamespace != null)
             {
                 // Namespace is the caller-owned string partition for persistent roots that share the same engine/project.
-                string resolvedWorkspaceNamespace = RequireText(workspaceNamespace, nameof(workspaceNamespace), "Workspace namespace is required when provided for a persistent project workspace.");
-                keyParts.Add(resolvedWorkspaceNamespace);
-                components.Add(Component("Namespace", resolvedWorkspaceNamespace));
+                components.Add(new("Namespace", RequireText(workspaceNamespace, nameof(workspaceNamespace), "Workspace namespace is required when provided for a persistent project workspace.")));
             }
 
-            if (configuration != null || compiler != null || cppStandard != null)
+            if (compileSettings is { } settings)
             {
-                BuildConfiguration resolvedConfiguration = configuration ?? throw new ArgumentException("Build configuration is required when persistent project workspace compile settings are provided.", nameof(configuration));
-                UbtCompiler resolvedCompiler = compiler ?? throw new ArgumentException("Compiler is required when persistent project workspace compile settings are provided.", nameof(compiler));
-                UbtCppStandard resolvedCppStandard = cppStandard ?? throw new ArgumentException("C++ standard is required when persistent project workspace compile settings are provided.", nameof(cppStandard));
-                keyParts.Add(resolvedConfiguration.ToString());
-                keyParts.Add(resolvedCompiler.ToString());
-                keyParts.Add(resolvedCppStandard.ToString());
-                components.Add(Component("Configuration", resolvedConfiguration.ToString()));
-                components.Add(Component("Compiler", resolvedCompiler.ToString()));
-                components.Add(Component("CppStandard", resolvedCppStandard.ToString()));
+                components.Add(new("Configuration", settings.Configuration.ToString()));
+                components.Add(new("Compiler", settings.Compiler.ToString()));
+                components.Add(new("CppStandard", settings.CppStandard.ToString()));
             }
 
-            return new PersistentWorkspaceKey(keyParts, components);
+            return CreateKey(components);
         }
 
         /// <summary>
@@ -80,38 +53,33 @@ namespace LocalAutomation.Extensions.Unreal.Unreal
             string workspaceNamespace,
             string pluginName)
         {
-            _ = engine ?? throw new ArgumentNullException(nameof(engine));
-            string resolvedPluginName = RequireText(pluginName, nameof(pluginName), "Plugin name is required for persistent plugin packaging.");
-            string resolvedWorkspaceNamespace = RequireText(workspaceNamespace, nameof(workspaceNamespace), "Workspace namespace is required for persistent plugin packaging.");
-            string normalizedEnginePath = NormalizeEnginePath(engine);
-            string engineVersion = engine.Version.MajorMinorString;
-            string[] keyParts =
-                {
-                    "Unreal",
-                    "PluginPackage",
-                    normalizedEnginePath,
-                    engineVersion,
-                    resolvedWorkspaceNamespace,
-                    resolvedPluginName
-                };
-            List<KeyValuePair<string, string>> components = new()
-            {
-                Component("Domain", "Unreal"),
-                Component("WorkspaceType", "PluginPackage"),
-                Component("EnginePath", normalizedEnginePath),
-                Component("EngineVersion", engineVersion),
-                Component("Namespace", resolvedWorkspaceNamespace),
-                Component("PluginName", resolvedPluginName)
-            };
-            return new PersistentWorkspaceKey(keyParts, components);
+            List<KeyValuePair<string, string>> components = CreateComponents("PluginPackage", engine);
+            components.Add(new("Namespace", RequireText(workspaceNamespace, nameof(workspaceNamespace), "Workspace namespace is required for persistent plugin packaging.")));
+            components.Add(new("PluginName", RequireText(pluginName, nameof(pluginName), "Plugin name is required for persistent plugin packaging.")));
+            return CreateKey(components);
         }
 
         /// <summary>
-        /// Creates one labeled key component for persistent-workspace logs and metadata.
+        /// Starts the labeled key components with the dimensions that every Unreal workspace shares.
         /// </summary>
-        private static KeyValuePair<string, string> Component(string name, string value)
+        private static List<KeyValuePair<string, string>> CreateComponents(string workspaceType, Engine engine)
         {
-            return new KeyValuePair<string, string>(name, value);
+            return new()
+            {
+                new("Domain", "Unreal"),
+                new("WorkspaceType", workspaceType),
+                new("EnginePath", NormalizeEnginePath(engine)),
+                new("EngineVersion", engine.Version.MajorMinorString)
+            };
+        }
+
+        /// <summary>
+        /// Creates a key whose hash uses the component values in order. A change to the values or to their order moves the
+        /// workspace to a new root, which discards its reusable build artifacts.
+        /// </summary>
+        private static PersistentWorkspaceKey CreateKey(List<KeyValuePair<string, string>> components)
+        {
+            return new PersistentWorkspaceKey(components.Select(component => component.Value), components);
         }
 
         /// <summary>
@@ -125,11 +93,11 @@ namespace LocalAutomation.Extensions.Unreal.Unreal
         }
 
         /// <summary>
-        /// Normalizes engine install paths so equivalent Windows paths share the same workspace identity.
+        /// Normalizes engine install paths so equivalent Windows paths share the same workspace and lock identity.
         /// </summary>
-        private static string NormalizeEnginePath(Engine engine)
+        internal static string NormalizeEnginePath(Engine engine)
         {
-            _ = engine ?? throw new ArgumentNullException(nameof(engine));
+            ArgumentNullException.ThrowIfNull(engine);
             return Path.GetFullPath(engine.TargetPath)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 .ToUpperInvariant();

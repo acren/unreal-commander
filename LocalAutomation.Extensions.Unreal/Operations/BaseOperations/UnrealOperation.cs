@@ -83,25 +83,14 @@ public abstract class UnrealOperation : global::LocalAutomation.Runtime.Operatio
     }
 
     /// <summary>
-    /// Returns whether the current engine selection fits the expected single-engine shape used by operations
-    /// that can also fall back to the target-derived engine.
-    /// </summary>
-    protected bool HasValidSingleEngineSelection(ValidatedOperationParameters operationParameters)
-    {
-        return operationParameters.GetOptions<EngineVersionOptions>().EnabledEngines.Count <= 1;
-    }
-
-    /// <summary>
     /// Returns the validation message for single-engine operations when too many explicit engines are selected.
     /// </summary>
     protected string? GetSingleEngineSelectionValidationMessage(ValidatedOperationParameters operationParameters)
     {
-        if (HasValidSingleEngineSelection(operationParameters))
-        {
-            return null;
-        }
-
-        return "Select at most one engine, or clear the selection to use the target engine";
+        // An empty selection is valid because these operations fall back to the target-derived engine.
+        return operationParameters.GetOptions<EngineVersionOptions>().EnabledEngines.Count <= 1
+            ? null
+            : "Select at most one engine, or clear the selection to use the target engine";
     }
 
 }
@@ -120,28 +109,11 @@ public abstract class UnrealOperation<T> : UnrealOperation where T : global::Loc
     }
 
     /// <summary>
-    /// Returns the current target cast to the required Unreal target type.
-    /// </summary>
-    public new T? GetTarget(OperationParameters operationParameters)
-    {
-        return (T?)operationParameters.Target;
-    }
-
-    /// <summary>
     /// Returns the current target cast to the required Unreal target type from the validated parameter view.
     /// </summary>
-    public new T GetTarget(ValidatedOperationParameters operationParameters)
+    public T GetTarget(ValidatedOperationParameters operationParameters)
     {
         return operationParameters.GetTarget<T>();
-    }
-
-    /// <summary>
-    /// Returns the current target or throws when execution reaches a path that depends on prior validation.
-    /// </summary>
-    protected T GetRequiredTarget(OperationParameters operationParameters)
-    {
-        return GetTarget(operationParameters)
-            ?? throw new InvalidOperationException($"Operation {GetType().Name} requires a target of type {typeof(T).Name}.");
     }
 
     /// <summary>

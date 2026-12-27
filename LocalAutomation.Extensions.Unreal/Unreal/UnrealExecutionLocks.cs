@@ -1,5 +1,3 @@
-using System;
-using System.IO;
 using SB.UnrealUtilities;
 
 namespace LocalAutomation.Extensions.Unreal.Unreal
@@ -22,17 +20,9 @@ namespace LocalAutomation.Extensions.Unreal.Unreal
         /// </summary>
         public static LocalAutomation.Runtime.ExecutionLock GetAutomationToolLock(Engine engine)
         {
-            if (engine == null)
-            {
-                throw new ArgumentNullException(nameof(engine));
-            }
-
             /* AutomationTool enforces a singleton per engine install, so the lock key must follow the resolved engine path
                rather than just the version string because separate installs can share the same version number. */
-            string normalizedEnginePath = Path.GetFullPath(engine.TargetPath)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                .ToUpperInvariant();
-            return new LocalAutomation.Runtime.ExecutionLock($"unreal-automationtool:{normalizedEnginePath}");
+            return new LocalAutomation.Runtime.ExecutionLock($"unreal-automationtool:{UnrealWorkspaceKeys.NormalizeEnginePath(engine)}");
         }
 
     }

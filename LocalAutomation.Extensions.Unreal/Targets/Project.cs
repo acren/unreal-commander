@@ -83,16 +83,6 @@ public class Project : OperationTarget, IPackageProvider, IEngineInstanceProvide
         }
     }
 
-    /// <summary>Resolves the engine while recording descriptor-driven lookup cost.</summary>
-    public EngineModel GetEngineInstanceForDiagnostics()
-    {
-        using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("Project.GetEngineInstance")
-            .SetTag("descriptor.path", Model.UProjectPath);
-        EngineModel engine = EngineInstance;
-        activity.SetTag("engine.name", engine.DisplayName);
-        return engine;
-    }
-
     /// <summary>Wraps the staged model only when a runtime operation requests package provision.</summary>
     public Package? GetProvidedPackage(EngineModel engineContext)
     {

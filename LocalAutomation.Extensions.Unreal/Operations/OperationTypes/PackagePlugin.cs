@@ -46,13 +46,9 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             /* BuildPlugin runs through UAT and shares Unreal's writable build-rule outputs with other tool-driven build
                flows, so plugin packaging participates in the same in-process lock. It also launches AutomationTool, which
                only allows one active instance per engine install. */
-            foreach (global::LocalAutomation.Runtime.ExecutionLock executionLock in base.GetExecutionLocks(operationParameters))
-            {
-                yield return executionLock;
-            }
-
-            yield return UnrealExecutionLocks.GetAutomationToolLock(GetRequiredTargetEngineInstall(operationParameters));
-            yield return UnrealExecutionLocks.GlobalBuild;
+            return base.GetExecutionLocks(operationParameters)
+                .Append(UnrealExecutionLocks.GetAutomationToolLock(GetRequiredTargetEngineInstall(operationParameters)))
+                .Append(UnrealExecutionLocks.GlobalBuild);
         }
 
         // Fail early when the selected engine cannot even advertise the requested code platforms.

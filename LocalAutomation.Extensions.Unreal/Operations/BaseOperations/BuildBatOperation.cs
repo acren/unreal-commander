@@ -17,7 +17,8 @@ namespace LocalAutomation.Extensions.Unreal.Operations.BaseOperations
         /// </summary>
         public BuildBatOperation()
         {
-            UseExecutionBehavior(new CommandProcessBehavior(BuildCommand, UnrealCommandProcessPolicy.Instance, GetExecutionRetryPolicy));
+            // Direct Build.bat invocations can rerun the complete command body after build-tool contention or a C++ compiler crash.
+            UseExecutionBehavior(new CommandProcessBehavior(BuildCommand, UnrealCommandProcessPolicy.Instance, _ => UnrealBuildRetryPolicies.Build));
         }
 
         /// <summary>
@@ -38,20 +39,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.BaseOperations
         {
             /* Direct Build.bat flows participate in the shared Unreal build lock so multiple callbacks in the same app do
                not race on UnrealBuildTool's writable rules state. */
-            foreach (global::LocalAutomation.Runtime.ExecutionLock executionLock in base.GetExecutionLocks(operationParameters))
-            {
-                yield return executionLock;
-            }
-
-            yield return UnrealExecutionLocks.GlobalBuild;
-        }
-
-        /// <summary>
-        /// Direct Build.bat invocations can rerun the complete command body after build-tool contention or a C++ compiler crash.
-        /// </summary>
-        private global::LocalAutomation.Runtime.ExecutionRetryPolicy? GetExecutionRetryPolicy(global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters)
-        {
-            return UnrealBuildRetryPolicies.Build;
+            return base.GetExecutionLocks(operationParameters).Append(UnrealExecutionLocks.GlobalBuild);
         }
 
         // Validate shared direct-UBT overrides once so every Build.bat-backed operation enforces the same limits.

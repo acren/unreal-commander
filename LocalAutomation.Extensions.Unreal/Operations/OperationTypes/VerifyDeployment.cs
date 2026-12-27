@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -90,7 +89,6 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         protected override void DescribeExecutionPlan(global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters, global::LocalAutomation.Runtime.ExecutionTaskBuilder root)
         {
             AutomationOptions automationOptions = operationParameters.GetOptions<AutomationOptions>();
-            ConcurrentDictionary<Engine, VerificationState> verificationStates = new();
 
             // Each engine branch prepares its own persistent workspace and uses per-engine UAT locks, so branches can
             // start independently while direct UBT builds still serialize on the shared Unreal build lock when needed.
@@ -98,46 +96,55 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             {
                 foreach (Engine engine in GetBranchEngines(operationParameters))
                 {
+                    /* Each branch captures its own state because Verify Deployment authors every engine branch under one
+                       operation root. Root-scoped operation data would let the last prepared branch overwrite sibling
+                       branches while they run. */
+                    VerificationState? preparedState = null;
+
+                    // Fails when a dependent task starts before the Prepare task of this branch completes.
+                    VerificationState GetState()
+                    {
+                        return preparedState
+                            ?? throw new InvalidOperationException($"Verification state for UE {engine.Version.MajorMinorString} is not available. The Prepare task must complete before dependent verification tasks run.");
+                    }
+
                     engines
                         .Task($"UE {engine.Version.MajorMinorString}", "Per-engine verification scope")
                         .ShowAsColumn()
                         .Children(steps => steps
                             .Task("Prepare")
                                 .Describe("Permanently delete the deployed plugin copy if a store copy exists, resolve the installed plugin, and extract the matching example project archive")
-                                .Run(context => PrepareVerificationState(context, engine, verificationStates))
+                                .Run(context =>
+                                {
+                                    preparedState = PrepareVerificationState(context, engine);
+                                    return Task.CompletedTask;
+                                })
                             .Then("Build Editor Target")
                                 .Describe("Build the prepared verification project editor target before launch and package-only UAT")
-                                .WithExecutionLocks(_ => GetVerificationState(verificationStates, engine).PreparedWorkspace.MutationLocks
-                                    .Append(UnrealExecutionLocks.GlobalBuild))
-                                .Run(context => BuildEditorTargetAsync(context, GetVerificationState(verificationStates, engine)))
+                                .WithExecutionLocks(_ => GetState().PreparedWorkspace.MutationLocks.Append(UnrealExecutionLocks.GlobalBuild))
+                                .Run(context => BuildEditorTargetAsync(context, GetState()))
                             .Then("Test Editor")
                                 .Describe("Run the editor verification pass")
-                                .WithExecutionLocks(_ => GetVerificationState(verificationStates, engine).PreparedWorkspace.MutationLocks)
+                                .WithExecutionLocks(_ => GetState().PreparedWorkspace.MutationLocks)
                                 .When(automationOptions.RunTests, "Run Tests is off.")
-                                .Run(context => TestEditorAsync(context, GetVerificationState(verificationStates, engine)))
+                                .Run(context => TestEditorAsync(context, GetState()))
                             .Then("Test Standalone")
                                 .Describe("Run the standalone verification pass")
-                                .WithExecutionLocks(_ => GetVerificationState(verificationStates, engine).PreparedWorkspace.MutationLocks)
+                                .WithExecutionLocks(_ => GetState().PreparedWorkspace.MutationLocks)
                                 .When(automationOptions.RunTests, "Run Tests is off.")
-                                .Run(context => TestStandaloneAsync(context, GetVerificationState(verificationStates, engine)))
+                                .Run(context => TestStandaloneAsync(context, GetState()))
                             .Then("Build Package Target")
                                 .Describe("Build the prepared verification project target before the package-only UAT pass")
-                                .WithExecutionLocks(_ => GetVerificationState(verificationStates, engine).PreparedWorkspace.MutationLocks
-                                    .Append(UnrealExecutionLocks.GlobalBuild))
-                                .Run(context => BuildPackageTargetAsync(context, GetVerificationState(verificationStates, engine)))
+                                .WithExecutionLocks(_ => GetState().PreparedWorkspace.MutationLocks.Append(UnrealExecutionLocks.GlobalBuild))
+                                .Run(context => BuildPackageTargetAsync(context, GetState()))
                             .Then("Package Project")
                                 .Describe("Cook, stage, pak, and package the prepared verification project without holding the Unreal build lock")
-                                .WithExecutionLocks(_ =>
-                                {
-                                    VerificationState state = GetVerificationState(verificationStates, engine);
-                                    return state.PreparedWorkspace.MutationLocks
-                                        .Append(UnrealExecutionLocks.GetAutomationToolLock(state.Engine));
-                                })
-                                .Run(context => PackageProjectAsync(context, GetVerificationState(verificationStates, engine)))
+                                .WithExecutionLocks(_ => GetState().PreparedWorkspace.MutationLocks.Append(UnrealExecutionLocks.GetAutomationToolLock(engine)))
+                                .Run(context => PackageProjectAsync(context, GetState()))
                             .Then("Test Package")
                                 .Describe("Run the packaged project verification pass")
                                 .When(automationOptions.RunTests, "Run Tests is off.")
-                                .Run(context => TestPackageAsync(context, GetVerificationState(verificationStates, engine))));
+                                .Run(context => TestPackageAsync(context, GetState())));
                 }
             });
         }
@@ -161,7 +168,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         /// Extracts the selected example archive into a session source copy and refreshes the persistent verification
         /// workspace project that every later project operation uses.
         /// </summary>
-        private async Task PrepareVerificationState(global::LocalAutomation.Runtime.ExecutionTaskContext context, Engine engine, ConcurrentDictionary<Engine, VerificationState> verificationStates)
+        private VerificationState PrepareVerificationState(global::LocalAutomation.Runtime.ExecutionTaskContext context, Engine engine)
         {
             global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters = context.ValidatedOperationParameters;
             Plugin plugin = GetRequiredTarget(operationParameters);
@@ -192,33 +199,13 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             global::LocalAutomation.Runtime.Workspace preparedWorkspace = global::LocalAutomation.Runtime.Workspaces.Persistent(UnrealWorkspaceKeys.ProjectWorkspace(
                 engine,
                 sourceProject,
-                configuration: BuildConfiguration.Development,
-                compiler: UbtCompiler.Default,
-                cppStandard: UbtCppStandard.Default));
+                compileSettings: (BuildConfiguration.Development, UbtCompiler.Default, UbtCppStandard.Default)));
 
             preparedWorkspace.EnsureReady(context.Logger);
             Project exampleProject = new(DeploymentVerification.PrepareProject(
                 sourceProject, preparedWorkspace.RootPath, context.Logger, context.CancellationToken));
 
-            string packageOutput = Path.Combine(temp, "Package");
-
-            // State is keyed per branch because Verify Deployment authors every engine branch under one operation root.
-            // Root-scoped operation data would let the last prepared branch overwrite sibling branches while they run.
-            verificationStates[engine] = new VerificationState(plugin, engine, preparedWorkspace, exampleProject, temp, packageOutput);
-            await Task.CompletedTask;
-        }
-
-        /// <summary>
-        /// Returns the prepared state for one authored engine branch or fails when a dependent task starts out of order.
-        /// </summary>
-        private static VerificationState GetVerificationState(ConcurrentDictionary<Engine, VerificationState> verificationStates, Engine engine)
-        {
-            if (verificationStates.TryGetValue(engine, out VerificationState? state))
-            {
-                return state;
-            }
-
-            throw new InvalidOperationException($"Verification state for UE {engine.Version.MajorMinorString} is not available. The Prepare task must complete before dependent verification tasks run.");
+            return new VerificationState(plugin, engine, preparedWorkspace, exampleProject, temp, Path.Combine(temp, "Package"));
         }
 
         /// <summary>
@@ -233,52 +220,47 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         /// <summary>
         /// Launches the prepared verification project in the editor and runs the configured automation checks.
         /// </summary>
-        private async Task TestEditorAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context, VerificationState state)
+        private Task TestEditorAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context, VerificationState state)
         {
-            AutomationOptions automationOptions = context.ValidatedOperationParameters.GetOptions<AutomationOptions>();
-
             context.Logger.LogInformation("Launching and testing example project editor");
-            await RunExampleProjectOperationAsync<LaunchProjectEditor>(state, automationOptions, context, "Failed to launch example project");
+            return RunExampleProjectOperationAsync(state, context, new LaunchProjectEditor(), "Failed to launch example project",
+                automationOptions: context.ValidatedOperationParameters.GetOptions<AutomationOptions>());
         }
 
         /// <summary>
         /// Launches the prepared verification project as a standalone game and runs the configured automation checks.
         /// </summary>
-        private async Task TestStandaloneAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context, VerificationState state)
+        private Task TestStandaloneAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context, VerificationState state)
         {
-            AutomationOptions automationOptions = context.ValidatedOperationParameters.GetOptions<AutomationOptions>();
-
             context.Logger.LogInformation("Launching and testing standalone");
-            await RunExampleProjectOperationAsync<LaunchStandalone>(state, automationOptions, context, "Failed to launch standalone");
+            return RunExampleProjectOperationAsync(state, context, new LaunchStandalone(), "Failed to launch standalone",
+                automationOptions: context.ValidatedOperationParameters.GetOptions<AutomationOptions>());
         }
 
         /// <summary>
         /// Builds the editor target directly so launch validation and package-only UAT have an editor receipt available.
         /// </summary>
-        private async Task BuildEditorTargetAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context, VerificationState state)
+        private Task BuildEditorTargetAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context, VerificationState state)
         {
             // BuildEditorTarget uses Build.bat, so this step refreshes editor binaries without entering UAT.
-            global::LocalAutomation.Runtime.OperationParameters buildParameters = CreateExampleProjectParams(state, outputPathOverride: Path.Combine(state.TempPath, "BuildEditorTarget"));
-            buildParameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
-            await RunChildOperationAsync(new BuildEditorTarget(), buildParameters, context, required: true, failureMessage: "Failed to build example project editor target", hideChildOperationRootInGraph: true);
+            return RunExampleProjectOperationAsync(state, context, new BuildEditorTarget(), "Failed to build example project editor target",
+                outputPath: Path.Combine(state.TempPath, "BuildEditorTarget"));
         }
 
         /// <summary>
         /// Builds the game target directly so package-only BuildCookRun can hold only the AutomationTool lock.
         /// </summary>
-        private async Task BuildPackageTargetAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context, VerificationState state)
+        private Task BuildPackageTargetAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context, VerificationState state)
         {
             // BuildProjectTarget uses Build.bat, so this step acquires the shared Unreal build lock without entering UAT.
-            global::LocalAutomation.Runtime.OperationParameters buildParameters = CreateExampleProjectParams(state, outputPathOverride: Path.Combine(state.TempPath, "BuildPackageTarget"));
-            buildParameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
-            buildParameters.GetOptions<AdditionalArgumentsOptions>().Arguments = "-nocompileeditor";
-            await RunChildOperationAsync(new BuildProjectTarget(), buildParameters, context, required: true, failureMessage: "Failed to build example project package target", hideChildOperationRootInGraph: true);
+            return RunExampleProjectOperationAsync(state, context, new BuildProjectTarget(), "Failed to build example project package target",
+                outputPath: Path.Combine(state.TempPath, "BuildPackageTarget"), additionalArguments: "-nocompileeditor");
         }
 
         /// <summary>
         /// Runs a package-only BuildCookRun pass for the prepared verification project with session-scoped package outputs.
         /// </summary>
-        private async Task PackageProjectAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context, VerificationState state)
+        private Task PackageProjectAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context, VerificationState state)
         {
             // Package and cook outputs are owned by this execution session; clearing them before UAT starts makes package
             // discovery represent the current verification run only.
@@ -289,14 +271,12 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             string stagingRootPath = ProjectPackaging.GetStagingRootPath(state.PackageOutputPath);
             string cookOutputPath = ProjectPackaging.GetCookOutputPath(state.PackageOutputPath, state.Engine);
 
-            global::LocalAutomation.Runtime.OperationParameters packageParameters = CreateExampleProjectParams(state, outputPathOverride: state.PackageOutputPath);
-            packageParameters.GetOptions<AdditionalArgumentsOptions>().Arguments = "-nocompileeditor";
-            packageParameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
             // The target build runs before this task, so BuildCookRun can skip compilation and keep UAT serialization
             // independent from the shared Unreal build lock.
             BuildCookRunProjectRequest request = ProjectPackaging.CreatePackageOnlyRequest(
                 BuildConfiguration.Development, stagingRootPath, cookOutputPath);
-            await RunChildOperationAsync(new ConfiguredBuildCookRunProjectOperation("Package Example Project", request), packageParameters, context, required: true, failureMessage: "Failed to package example project", hideChildOperationRootInGraph: true);
+            return RunExampleProjectOperationAsync(state, context, new ConfiguredBuildCookRunProjectOperation("Package Example Project", request), "Failed to package example project",
+                outputPath: state.PackageOutputPath, additionalArguments: "-nocompileeditor");
         }
 
         /// <summary>
@@ -321,29 +301,34 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         }
 
         /// <summary>
-        /// Creates child-operation parameters for operations that directly target the prepared verification project.
+        /// Runs one required child operation against the prepared verification project.
         /// </summary>
-        private global::LocalAutomation.Runtime.OperationParameters CreateExampleProjectParams(VerificationState state, AutomationOptions? automationOptions = null, string? outputPathOverride = null)
+        private Task RunExampleProjectOperationAsync(
+            VerificationState state,
+            global::LocalAutomation.Runtime.ExecutionTaskContext context,
+            global::LocalAutomation.Runtime.Operation operation,
+            string failureMessage,
+            string? outputPath = null,
+            AutomationOptions? automationOptions = null,
+            string? additionalArguments = null)
         {
             global::LocalAutomation.Runtime.OperationParameters parameters = CreateParameters();
             parameters.Target = state.ExampleProject;
-            parameters.OutputPathOverride = outputPathOverride;
+            parameters.OutputPathOverride = outputPath;
             parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
+            // Every step must use the configuration that the persistent workspace key names.
+            parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
             if (automationOptions != null)
             {
                 parameters.SetOptions(automationOptions);
             }
 
-            return parameters;
-        }
+            if (additionalArguments != null)
+            {
+                parameters.GetOptions<AdditionalArgumentsOptions>().Arguments = additionalArguments;
+            }
 
-        /// <summary>
-        /// Runs one project-targeted child operation against the prepared verification project.
-        /// </summary>
-        private Task RunExampleProjectOperationAsync<TOperation>(VerificationState state, AutomationOptions automationOptions, global::LocalAutomation.Runtime.ExecutionTaskContext context, string failureMessage)
-            where TOperation : global::LocalAutomation.Runtime.Operation, new()
-        {
-            return RunChildOperationAsync<TOperation>(CreateExampleProjectParams(state, automationOptions), context, required: true, failureMessage: failureMessage, hideChildOperationRootInGraph: true);
+            return RunChildOperationAsync(operation, parameters, context, required: true, failureMessage: failureMessage, hideChildOperationRootInGraph: true);
         }
 
         /// <summary>

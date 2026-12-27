@@ -35,13 +35,25 @@ internal static class ProjectEditorBuildOutputs
                 continue;
             }
 
-            AddRequiredProjectRelativePath(relativePaths, project.ProjectPath, Path.GetRelativePath(project.ProjectPath, receiptPath), receiptPath);
+            // The receipt is itself a file under Binaries, so it needs no resolution or containment check.
+            AddRequiredOutput(relativePaths, project.ProjectPath, Path.GetRelativePath(project.ProjectPath, receiptPath), receiptPath);
             foreach (string receiptOutputPath in receipt.EnumerateOutputPaths())
             {
-                if (TryResolveProjectRelativePath(project.ProjectPath, receiptOutputPath, out string relativePath)
-                    && IsSameOrDescendantPath(projectBinariesPath, Path.Combine(project.ProjectPath, relativePath)))
+                string? outputPath = ResolveReceiptPath(project.ProjectPath, receiptOutputPath);
+                if (outputPath == null)
                 {
-                    AddRequiredProjectRelativePath(relativePaths, project.ProjectPath, relativePath, receiptPath);
+                    continue;
+                }
+
+                string relativePath = Path.GetRelativePath(project.ProjectPath, outputPath);
+                if (relativePath == ".")
+                {
+                    throw new InvalidDataException($"Target receipt output cannot refer to the project root: {receiptOutputPath}");
+                }
+
+                if (IsSameOrDescendantPath(projectBinariesPath, outputPath))
+                {
+                    AddRequiredOutput(relativePaths, project.ProjectPath, relativePath, receiptPath);
                 }
             }
         }
@@ -62,48 +74,17 @@ internal static class ProjectEditorBuildOutputs
     }
 
     /// <summary>
-    /// Resolves one receipt path and accepts only paths that live under the project root.
-    /// </summary>
-    private static bool TryResolveProjectRelativePath(string projectPath, string receiptOutputPath, out string relativePath)
-    {
-        relativePath = string.Empty;
-        string? absolutePath = ResolveReceiptPath(projectPath, receiptOutputPath);
-        if (absolutePath == null || !IsSameOrDescendantPath(projectPath, absolutePath))
-        {
-            return false;
-        }
-
-        relativePath = Path.GetRelativePath(projectPath, absolutePath);
-        if (relativePath == ".")
-        {
-            throw new InvalidDataException($"Target receipt output cannot refer to the project root: {receiptOutputPath}");
-        }
-
-        return true;
-    }
-
-    /// <summary>
     /// Adds one project-relative output path after confirming the current receipt still points at existing content.
     /// </summary>
-    private static void AddRequiredProjectRelativePath(ISet<string> relativePaths, string projectPath, string relativePath, string receiptPath)
+    private static void AddRequiredOutput(HashSet<string> relativePaths, string projectPath, string relativePath, string receiptPath)
     {
-        if (relativePath == ".")
-        {
-            throw new InvalidDataException($"Target receipt output cannot refer to the project root: {receiptPath}");
-        }
-
         string absolutePath = Path.GetFullPath(Path.Combine(projectPath, relativePath));
-        if (!IsSameOrDescendantPath(projectPath, absolutePath))
-        {
-            throw new InvalidDataException($"Target receipt output must stay inside the project root: {relativePath}");
-        }
-
-        if (!File.Exists(absolutePath) && !Directory.Exists(absolutePath))
+        if (!Path.Exists(absolutePath))
         {
             throw new FileNotFoundException($"Target receipt '{receiptPath}' lists a project-local output that does not exist: {absolutePath}", absolutePath);
         }
 
-        relativePaths.Add(Path.GetRelativePath(projectPath, absolutePath));
+        relativePaths.Add(relativePath);
     }
 
     /// <summary>
@@ -131,11 +112,13 @@ internal static class ProjectEditorBuildOutputs
     /// </summary>
     private static bool IsSameOrDescendantPath(string rootPath, string candidatePath)
     {
-        string normalizedRootPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootPath));
-        string normalizedCandidatePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidatePath));
-        string rootWithSeparator = normalizedRootPath + Path.DirectorySeparatorChar;
-        return string.Equals(normalizedRootPath, normalizedCandidatePath, StringComparison.OrdinalIgnoreCase)
-            || normalizedCandidatePath.StartsWith(rootWithSeparator, StringComparison.OrdinalIgnoreCase);
+        // The same ending on both paths makes the root match itself but not a sibling whose name starts with the root name.
+        return WithEndingSeparator(candidatePath).StartsWith(WithEndingSeparator(rootPath), StringComparison.OrdinalIgnoreCase);
+
+        static string WithEndingSeparator(string path)
+        {
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)) + Path.DirectorySeparatorChar;
+        }
     }
 
     /// <summary>
@@ -163,15 +146,10 @@ internal static class ProjectEditorBuildOutputs
         /// </summary>
         public IEnumerable<string> EnumerateOutputPaths()
         {
-            IEnumerable<BuildReceiptPathEntry> buildProducts = BuildProducts ?? Enumerable.Empty<BuildReceiptPathEntry>();
-            IEnumerable<BuildReceiptPathEntry> runtimeDependencies = RuntimeDependencies ?? Enumerable.Empty<BuildReceiptPathEntry>();
-            foreach (BuildReceiptPathEntry entry in buildProducts.Concat(runtimeDependencies))
-            {
-                if (!string.IsNullOrWhiteSpace(entry.Path))
-                {
-                    yield return entry.Path;
-                }
-            }
+            return (BuildProducts ?? new())
+                .Concat(RuntimeDependencies ?? new())
+                .Select(entry => entry.Path)
+                .Where(path => !string.IsNullOrWhiteSpace(path));
         }
     }
 

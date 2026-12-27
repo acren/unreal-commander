@@ -109,11 +109,17 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 Workspace = sessionWorkspace ?? throw new ArgumentNullException(nameof(sessionWorkspace));
 
                 // Persistent namespaced workspaces are actual project/plugin input roots, so their identity is derived here with the layout.
-                ExampleProjectBaseWorkspace = global::LocalAutomation.Runtime.Workspaces.Persistent(UnrealWorkspaceKeys.ProjectWorkspace(resolvedEngine, workspaceProject.Model, workspaceNamespace: "ExampleProjectBase"));
-                ClangVariantWorkspace = global::LocalAutomation.Runtime.Workspaces.Persistent(UnrealWorkspaceKeys.ProjectWorkspace(resolvedEngine, workspaceProject.Model, workspaceNamespace: "ClangValidationVariant"));
-                EnginePluginVariantWorkspace = global::LocalAutomation.Runtime.Workspaces.Persistent(UnrealWorkspaceKeys.ProjectWorkspace(resolvedEngine, workspaceProject.Model, workspaceNamespace: "EnginePluginVariant"));
-                BlueprintDemoVariantWorkspace = global::LocalAutomation.Runtime.Workspaces.Persistent(UnrealWorkspaceKeys.ProjectWorkspace(resolvedEngine, workspaceProject.Model, workspaceNamespace: "BlueprintDemoVariant"));
+                ExampleProjectBaseWorkspace = ProjectWorkspace("ExampleProjectBase");
+                ClangVariantWorkspace = ProjectWorkspace("ClangValidationVariant");
+                EnginePluginVariantWorkspace = ProjectWorkspace("EnginePluginVariant");
+                BlueprintDemoVariantWorkspace = ProjectWorkspace("BlueprintDemoVariant");
                 DistributablePluginPackageWorkspace = global::LocalAutomation.Runtime.Workspaces.Persistent(UnrealWorkspaceKeys.PluginPackage(resolvedEngine, "DistributablePluginPackage", _pluginName));
+
+                // The namespace separates persistent project roots that share the same engine and project.
+                global::LocalAutomation.Runtime.Workspace ProjectWorkspace(string workspaceNamespace)
+                {
+                    return global::LocalAutomation.Runtime.Workspaces.Persistent(UnrealWorkspaceKeys.ProjectWorkspace(resolvedEngine, workspaceProject.Model, workspaceNamespace));
+                }
             }
 
             /// <summary>
@@ -253,11 +259,65 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         }
 
         /// <summary>
-        /// Returns one archive zip path beneath the operation output archive folder.
+        /// Returns one archive zip path beneath the operation output archive folder. The file name starts with the archive
+        /// prefix of the active engine-specific execution scope.
         /// </summary>
-        private string GetArchiveZipPath(global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters, string archivePrefix, string archiveFileName)
+        private async Task<string> GetArchiveZipPathAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context, string archiveFileName)
         {
-            return Path.Combine(GetOutputPath(operationParameters), "Archives", archivePrefix + archiveFileName);
+            string archivePrefix = await BuildArchivePrefixAsync(context.GetOperationData<DeploymentWorkspaceState>());
+            return Path.Combine(GetOutputPath(context.ValidatedOperationParameters), "Archives", archivePrefix + archiveFileName);
+        }
+
+        /// <summary>
+        /// Returns a resolver for the locks that a task holds while it uses one deployment workspace. The resolver reads the
+        /// workspace state only at runtime, because the Prepare Workspace task creates that state.
+        /// </summary>
+        private static Func<global::LocalAutomation.Runtime.IOperationParameterContext, IEnumerable<global::LocalAutomation.Runtime.ExecutionLock>> WorkspaceLocks(
+            Func<DeploymentWorkspaceLayout, global::LocalAutomation.Runtime.Workspace> getWorkspace,
+            bool automationTool = false,
+            bool globalBuild = false)
+        {
+            return context =>
+            {
+                DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
+                IEnumerable<global::LocalAutomation.Runtime.ExecutionLock> locks = getWorkspace(state.Layout).MutationLocks;
+                if (automationTool)
+                {
+                    locks = locks.Append(UnrealExecutionLocks.GetAutomationToolLock(state.Engine));
+                }
+
+                return globalBuild ? locks.Append(UnrealExecutionLocks.GlobalBuild) : locks;
+            };
+        }
+
+        /// <summary>
+        /// Adds one child operation that builds a target of a prepared workspace project while it holds that workspace. The
+        /// plan preview uses the source host project, because the workspace project exists only at runtime.
+        /// </summary>
+        private global::LocalAutomation.Runtime.ExecutionTaskBuilder AddTargetBuild(
+            global::LocalAutomation.Runtime.ExecutionTaskScopeBuilder scope,
+            global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters,
+            string title,
+            string description,
+            global::LocalAutomation.Runtime.Operation buildOperation,
+            BuildConfiguration configuration,
+            Func<DeploymentWorkspaceLayout, global::LocalAutomation.Runtime.Workspace> getWorkspace,
+            Func<DeploymentWorkspaceLayout, string> getOutputPath,
+            string missingProjectMessage,
+            string? additionalArguments = null)
+        {
+            return scope.AddChildOperation(
+                    title,
+                    buildOperation,
+                    () => CreateBuildParameters(operationParameters, GetRequiredTarget(operationParameters).HostProject, GetRequiredTargetEngineInstall(operationParameters), configuration, additionalArguments: additionalArguments),
+                    description,
+                    context =>
+                    {
+                        DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
+                        Project project = CreateRequiredProject(getWorkspace(state.Layout).RootPath, missingProjectMessage);
+                        return CreateBuildParameters(operationParameters, project, state.Engine, configuration, getOutputPath(state.Layout), additionalArguments);
+                    })
+                .WithExecutionLocks(WorkspaceLocks(getWorkspace));
         }
 
         /// <summary>
@@ -279,25 +339,22 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 /* Workspace preparation stands on its own because later project-variant materialization only needs the
                    workspace copy, while plugin packaging owns every plugin-specific staging, UAT package, and archive step
                    that fans out from that workspace. */
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder prepareWorkspace = default!;
                 global::LocalAutomation.Runtime.ExecutionTaskBuilder stagePlugin = default!;
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder pluginArtifactsFlow = default!;
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder strictIncludeValidation = default!;
                 global::LocalAutomation.Runtime.ExecutionTaskBuilder packagePluginArtifact = default!;
                 PluginBuildOptions pluginBuildOptions = operationParameters.GetOptions<PluginBuildOptions>();
-                prepareWorkspace = steps.Task("Prepare Workspace")
+                global::LocalAutomation.Runtime.ExecutionTaskBuilder prepareWorkspace = steps.Task("Prepare Workspace")
                     .Describe("Create the isolated engine-specific workspace from the prepared source")
                     .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
                     .Run(PrepareStepAsync);
 
-                pluginArtifactsFlow = steps.Task("Plugin Packaging")
+                global::LocalAutomation.Runtime.ExecutionTaskBuilder pluginArtifactsFlow = steps.Task("Plugin Packaging")
                     .Describe("Stage, package, and archive the plugin artifacts used by later deploy branches")
                     .After(prepareWorkspace.Id);
                 pluginArtifactsFlow.Children(global::LocalAutomation.Runtime.ExecutionChildMode.Parallel, pluginArtifactScope =>
                 {
                     stagePlugin = pluginArtifactScope.Task("Stage Plugin")
                         .Describe("Create the staged plugin copy and persistent UAT BuildPlugin package input used for packaging and archiving")
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.DistributablePluginPackageWorkspace.MutationLocks)
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.DistributablePluginPackageWorkspace))
                         .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
                         .Run(StagingStepAsync);
 
@@ -307,52 +364,22 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                         .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
                         .Run(RemoveEngineCopiesOfProjectPluginsAsync);
 
-                    strictIncludeValidation = pluginArtifactScope.AddChildOperation(
+                    pluginArtifactScope.AddChildOperation(
                             "Validate Strict Includes",
                             new PackagePlugin(),
-                            () => CreatePluginPackageAuthoringParameters(operationParameters, strictIncludes: true),
+                            () => CreatePluginPackageParameters(operationParameters, plugin, engine, strictIncludes: true),
                             "Run UAT BuildPlugin strict include validation against the staged package input without feeding distributable archives",
-                            context =>
-                            {
-                                DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
-                                global::LocalAutomation.Runtime.Workspace workspace = state.Layout.DistributablePluginPackageWorkspace;
-                                Plugin packagePlugin = CreateRequiredPlugin(workspace.GetPath("HostProject", "Plugins", state.SourcePlugin.Name), "Persistent host-project plugin is not available for strict include validation");
-                                global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
-                                parameters.Target = packagePlugin;
-                                parameters.OutputPathOverride = state.Layout.StrictIncludeValidationOutputPath;
-                                parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
-
-                                // Strict include validation is intentionally isolated from the distributable package output.
-                                parameters.GetOptions<PluginBuildOptions>().StrictIncludes = true;
-                                return parameters;
-                            })
+                            context => CreateStagedPluginPackageParameters(context, operationParameters, strictIncludes: true))
                         .When(pluginBuildOptions.StrictIncludes, "Strict Includes is off.")
                         .After(stagePlugin.Id, removeEngineCopiesOfProjectPlugins.Id)
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.DistributablePluginPackageWorkspace.MutationLocks
-                            .Append(UnrealExecutionLocks.GetAutomationToolLock(context.GetData<DeploymentWorkspaceState>().Engine))
-                            .Append(UnrealExecutionLocks.GlobalBuild));
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.DistributablePluginPackageWorkspace, automationTool: true, globalBuild: true));
 
                     packagePluginArtifact = pluginArtifactScope.AddChildOperation(
                             new PackagePlugin(),
-                            () => CreatePluginPackageAuthoringParameters(operationParameters, strictIncludes: false),
-                            context =>
-                            {
-                                DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
-                                global::LocalAutomation.Runtime.Workspace workspace = state.Layout.DistributablePluginPackageWorkspace;
-                                Plugin packagePlugin = CreateRequiredPlugin(workspace.GetPath("HostProject", "Plugins", state.SourcePlugin.Name), "Persistent host-project plugin is not available for packaging");
-                                global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
-                                parameters.Target = packagePlugin;
-                                parameters.OutputPathOverride = state.Layout.BuiltPluginPath;
-                                parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
-
-                                // Distributable package artifacts use normal BuildPlugin outputs so validation flags do not inflate archives.
-                                parameters.GetOptions<PluginBuildOptions>().StrictIncludes = false;
-                                return parameters;
-                            })
+                            () => CreatePluginPackageParameters(operationParameters, plugin, engine, strictIncludes: false),
+                            context => CreateStagedPluginPackageParameters(context, operationParameters, strictIncludes: false))
                         .After(stagePlugin.Id, removeEngineCopiesOfProjectPlugins.Id)
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.DistributablePluginPackageWorkspace.MutationLocks
-                            .Append(UnrealExecutionLocks.GetAutomationToolLock(context.GetData<DeploymentWorkspaceState>().Engine))
-                            .Append(UnrealExecutionLocks.GlobalBuild));
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.DistributablePluginPackageWorkspace, automationTool: true, globalBuild: true));
 
                     pluginArtifactScope.Task("Archive Staged Plugin Source")
                         .Describe("Archive the staged source-style plugin payload as soon as the staging copy is ready")
@@ -370,42 +397,31 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 global::LocalAutomation.Runtime.ExecutionTaskBuilder prepareSharedBase = steps.Task("Prepare Shared Project-Plugin Base")
                     .Describe("Materialize, populate, and prebuild the shared code example base that later package branches clone or package directly")
                     .After(prepareWorkspace.Id, stagePlugin.Id);
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder materializeProjectPluginBase = default!;
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder installProjectPluginBase = default!;
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder buildExampleBase = default!;
                 prepareSharedBase.Children(sharedBaseScope =>
                         {
-                            materializeProjectPluginBase = sharedBaseScope.Task("Materialize Project-Plugin Base")
+                            global::LocalAutomation.Runtime.ExecutionTaskBuilder materializeProjectPluginBase = sharedBaseScope.Task("Materialize Project-Plugin Base")
                                 .Describe("Copy the shared code example base from the workspace project before the built plugin is installed into it")
-                                .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.ExampleProjectBaseWorkspace.MutationLocks)
+                                .WithExecutionLocks(WorkspaceLocks(layout => layout.ExampleProjectBaseWorkspace))
                                 .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
                                 .Run(MaterializeProjectPluginBaseAsync);
 
-                            installProjectPluginBase = sharedBaseScope.Task("Install Distributable Plugin Into Project-Plugin Base")
+                            sharedBaseScope.Task("Install Distributable Plugin Into Project-Plugin Base")
                                     .Describe("Copy the built distributable plugin into the shared project-plugin base before downstream package variants clone it")
-                                    .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.ExampleProjectBaseWorkspace.MutationLocks)
+                                    .WithExecutionLocks(WorkspaceLocks(layout => layout.ExampleProjectBaseWorkspace))
                                     .After(materializeProjectPluginBase.Id, packagePluginArtifact.Id)
                                     .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
                                     .Run(InstallDistributablePluginIntoProjectPluginBaseAsync);
 
-                            buildExampleBase = sharedBaseScope.AddChildOperation(
-                                    "Prebuild Project-Plugin Base",
-                                    new BuildEditorTarget(),
-                                    () => CreateProjectBuildAuthoringParameters(operationParameters, BuildConfiguration.Development),
-                                    "Build the shared code example editor target that later package branches can reuse",
-                                    context =>
-                                    {
-                                        DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
-                                        Project project = CreateRequiredProject(state.Layout.ExampleProjectBasePath, "Project-plugin base is not available for editor target prebuild");
-                                        global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
-                                        parameters.Target = project;
-                                        parameters.OutputPathOverride = state.Layout.PrebuildProjectPluginBaseOutputPath;
-                                        parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
-                                        parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
-                                        EnableDeployUbtOptions(parameters);
-                                        return parameters;
-                                    })
-                                .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.ExampleProjectBaseWorkspace.MutationLocks);
+                            AddTargetBuild(
+                                sharedBaseScope,
+                                operationParameters,
+                                "Prebuild Project-Plugin Base",
+                                "Build the shared code example editor target that later package branches can reuse",
+                                new BuildEditorTarget(),
+                                BuildConfiguration.Development,
+                                layout => layout.ExampleProjectBaseWorkspace,
+                                layout => layout.PrebuildProjectPluginBaseOutputPath,
+                                "Project-plugin base is not available for editor target prebuild");
                         });
 
                 /* The commandlet and launch validation children all fan out from the shared prebuilt base, so the common
@@ -413,8 +429,6 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 global::LocalAutomation.Runtime.ExecutionTaskBuilder validateSharedBase = steps.Task("Validate Shared Project-Plugin Base")
                     .Describe("Run optional commandlet and launch validation against the shared prebuilt project-plugin base while later packaging preparation continues")
                     .After(prepareSharedBase.Id);
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder testEditor = default!;
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder testStandalone = default!;
                 validateSharedBase.Children(global::LocalAutomation.Runtime.ExecutionChildMode.Parallel, validationScope =>
                 {
                     validationScope.AddChildOperation(
@@ -428,26 +442,25 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                                 Project project = CreateRequiredProject(state.Layout.ExampleProjectBasePath, "Project-plugin base is not available for data validation");
                                 return CreateDataValidationParameters(project, state.Engine);
                             })
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.ExampleProjectBaseWorkspace.MutationLocks)
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.ExampleProjectBaseWorkspace))
                         .When(deployOptions.RunDataValidation, "Run Data Validation is off.");
 
                     global::LocalAutomation.Runtime.ExecutionTaskBuilder queryTargets = validationScope.Task("Query Project-Plugin Base Targets")
                         .Describe("Generate Unreal target metadata before the editor validation launch so editor startup can reuse the target cache")
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.ExampleProjectBaseWorkspace.MutationLocks
-                            .Append(UnrealExecutionLocks.GlobalBuild))
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.ExampleProjectBaseWorkspace, globalBuild: true))
                         .When(automationOptions.RunTests, "Run Tests is off.")
                         .Run(QueryProjectPluginBaseTargetsAsync);
 
-                    testEditor = validationScope.Task("Test Project-Plugin Base Editor")
+                    validationScope.Task("Test Project-Plugin Base Editor")
                         .Describe("Launch and validate the prebuilt project-plugin base in the editor after target metadata is ready")
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.ExampleProjectBaseWorkspace.MutationLocks)
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.ExampleProjectBaseWorkspace))
                         .After(queryTargets.Id)
                         .When(automationOptions.RunTests, "Run Tests is off.")
                         .Run(context => LaunchProjectPluginBaseEditorAsync(context, automationOptions));
 
-                    testStandalone = validationScope.Task("Test Project-Plugin Base Standalone")
+                    validationScope.Task("Test Project-Plugin Base Standalone")
                         .Describe("Launch and validate the prebuilt project-plugin base in standalone mode before downstream packaging completes")
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.ExampleProjectBaseWorkspace.MutationLocks)
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.ExampleProjectBaseWorkspace))
                         .When(automationOptions.RunTests && deployOptions.TestStandalone, automationOptions.RunTests ? "Test Standalone is off." : "Run Tests is off.")
                         .Run(context => TestProjectPluginBaseStandaloneAsync(context, automationOptions));
                 });
@@ -459,37 +472,27 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                     .After(prepareSharedBase.Id)
                     .When(deployOptions.RunClangCompileCheck, "Run Clang Compile Check is off.");
                 global::LocalAutomation.Runtime.ExecutionTaskBuilder prepareClangVariant = default!;
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder clangCheck = default!;
                 clangValidationFlow.Children(clangScope =>
                 {
                     prepareClangVariant = clangScope.Task("Prepare Clang Validation Variant")
                         .Describe("Clone the prebuilt project-plugin base for the optional Clang validation branch")
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.ClangVariantWorkspace.MutationLocks)
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.ClangVariantWorkspace))
                         .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
                         .Run(PrepareClangVariantAsync);
 
-                    clangCheck = clangScope.AddChildOperation(
+                    clangScope.AddChildOperation(
                         "Run Clang Validation",
                         new BuildPlugin(),
-                        () => CreatePluginBuildAuthoringParameters(operationParameters, UbtCompiler.Clang),
+                        () => CreateClangBuildParameters(operationParameters, plugin, engine),
                         "Rebuild the packaged plugin in the Clang validation variant to verify the distributable plugin payload under Clang",
                         context =>
                             {
                                 DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
                                 using Project clangProject = CreateRequiredProject(state.Layout.ClangVariantPath, "Clang validation project is not available for plugin build");
                                 Plugin clangPlugin = CreateRequiredPlugin(Path.Combine(clangProject.Model.PluginsPath, state.SourcePlugin.Name), "Clang validation plugin is not available for build");
-                                global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
-                                parameters.Target = clangPlugin;
-                                parameters.OutputPathOverride = state.Layout.ClangCheckOutputPath;
-                                parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
-                                parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
-                                UbtCompilerOptions compilerOptions = parameters.GetOptions<UbtCompilerOptions>();
-                                compilerOptions.Compiler = UbtCompiler.Clang;
-                                compilerOptions.CppStandard = UbtCppStandard.Default;
-                                EnableDeployUbtOptions(parameters);
-                                return parameters;
+                                return CreateClangBuildParameters(operationParameters, clangPlugin, state.Engine, state.Layout.ClangCheckOutputPath);
                             })
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.ClangVariantWorkspace.MutationLocks);
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.ClangVariantWorkspace));
                 });
 
                 /* These variant clones are independent siblings with the same prerequisite, so the shared dependency is
@@ -503,13 +506,13 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 {
                     prepareEngineVariant = variantScope.Task("Prepare Engine-Plugin Variant")
                         .Describe("Clone the prebuilt project-plugin base and remove the project-level plugin so packaging resolves the built plugin from the engine install")
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.EnginePluginVariantWorkspace.MutationLocks)
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.EnginePluginVariantWorkspace))
                         .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
                         .Run(PrepareEnginePluginVariantAsync);
 
                     prepareBlueprintDemoVariant = variantScope.Task("Prepare Blueprint And Demo Variant")
                         .Describe("Clone the prebuilt project-plugin base, remove the project-level plugin, convert to blueprint-only, and prune plugins for blueprint and demo packaging")
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.BlueprintDemoVariantWorkspace.MutationLocks)
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.BlueprintDemoVariantWorkspace))
                         .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
                         .Run(PrepareBlueprintDemoVariantAsync);
                 });
@@ -519,44 +522,36 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 global::LocalAutomation.Runtime.ExecutionTaskBuilder packageProjectPluginFlow = steps.Task("Project-Plugin Package")
                     .Describe("Build, package, and validate the example that keeps the built plugin installed at project level")
                     .After(prepareClangVariant.Id, preparePackageVariants.Id);
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder buildProjectPluginPackageTarget = default!;
                 global::LocalAutomation.Runtime.ExecutionTaskBuilder packageProjectPlugin = default!;
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder testProjectPlugin = default!;
                 packageProjectPluginFlow.Children(flowScope =>
                 {
-                    buildProjectPluginPackageTarget = flowScope.AddChildOperation(
+                    global::LocalAutomation.Runtime.ExecutionTaskBuilder buildProjectPluginPackageTarget = AddTargetBuild(
+                        flowScope,
+                        operationParameters,
                         "Build Project-Plugin Package Target",
-                        new BuildProjectTarget(),
-                        () => CreateProjectBuildAuthoringParameters(operationParameters, BuildConfiguration.Development, "-nocompileeditor"),
                         "Build the shared project-plugin example target after all package variants have finished cloning the shared base",
-                        context =>
-                            {
-                                DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
-                                Project project = CreateRequiredProject(state.Layout.ExampleProjectBasePath, "Project-plugin base is not available for package target build");
-                                global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
-                                parameters.Target = project;
-                                parameters.OutputPathOverride = state.Layout.ProjectPluginOperationOutputPath;
-                                parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
-                                parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
-                                parameters.GetOptions<AdditionalArgumentsOptions>().Arguments = "-nocompileeditor";
-                                EnableDeployUbtOptions(parameters);
-                                return parameters;
-                            })
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.ExampleProjectBaseWorkspace.MutationLocks);
+                        new BuildProjectTarget(),
+                        BuildConfiguration.Development,
+                        layout => layout.ExampleProjectBaseWorkspace,
+                        layout => layout.ProjectPluginOperationOutputPath,
+                        "Project-plugin base is not available for package target build",
+                        "-nocompileeditor");
 
                     packageProjectPlugin = flowScope.Task("Package Project-Plugin Example")
                         .Describe("Package the shared prebuilt code example with the built plugin still installed at project level after variant cloning finishes")
-                        .WithExecutionLocks(context =>
-                        {
-                            DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
-                            return state.Layout.ExampleProjectBaseWorkspace.MutationLocks
-                                .Append(UnrealExecutionLocks.GetAutomationToolLock(state.Engine));
-                        })
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.ExampleProjectBaseWorkspace, automationTool: true))
                         .After(buildProjectPluginPackageTarget.Id)
                         .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
-                        .Run(PackageProjectPluginExampleAsync);
+                        .Run(context => PackagePreparedProjectAsync(
+                            context,
+                            "Packaging project-plugin example",
+                            BuildConfiguration.Development,
+                            layout => layout.ExampleProjectBaseWorkspace,
+                            layout => layout.ProjectPluginOperationOutputPath,
+                            "Project-plugin base is not available for project-plugin packaging",
+                            "Package project-plugin example failed"));
 
-                    testProjectPlugin = flowScope.Task("Test Project-Plugin Example")
+                    flowScope.Task("Test Project-Plugin Example")
                         .Describe("Launch and validate the packaged code example that keeps the built plugin installed at project level")
                         .After(packageProjectPlugin.Id)
                         .When(automationOptions.RunTests && deployOptions.TestPackageWithProjectPlugin, automationOptions.RunTests ? "Test Package With Project Plugin is off." : "Run Tests is off.")
@@ -583,46 +578,37 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 global::LocalAutomation.Runtime.ExecutionTaskBuilder enginePluginFlow = steps.Task("Engine-Plugin Package")
                     .Describe("Build, package, and validate the example that loads the built plugin from the engine install after its prepared variant is ready")
                     .After(prepareEngineVariant.Id, installEnginePlugin.Id);
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder buildEnginePluginPackageTarget = default!;
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder packageEnginePlugin = default!;
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder testEnginePlugin = default!;
                 enginePluginFlow.Children(flowScope =>
                 {
-                    buildEnginePluginPackageTarget = flowScope.AddChildOperation(
+                    global::LocalAutomation.Runtime.ExecutionTaskBuilder buildEnginePluginPackageTarget = AddTargetBuild(
+                        flowScope,
+                        operationParameters,
                         "Build Engine-Plugin Package Target",
-                        new BuildProjectTarget(),
-                        () => CreateProjectBuildAuthoringParameters(operationParameters, BuildConfiguration.Development, "-nocompileeditor"),
                         "Build the engine-plugin example target after the engine variant is prepared and the built plugin is installed into the engine",
-                        context =>
-                            {
-                                DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
-                                Project project = CreateRequiredProject(state.Layout.EnginePluginVariantPath, "Engine-plugin variant is not available for package target build");
-                                global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
-                                parameters.Target = project;
-                                parameters.OutputPathOverride = state.Layout.EnginePluginOperationOutputPath;
-                                parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
-                                parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
-                                parameters.GetOptions<AdditionalArgumentsOptions>().Arguments = "-nocompileeditor";
-                                EnableDeployUbtOptions(parameters);
-                                return parameters;
-                            })
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.EnginePluginVariantWorkspace.MutationLocks);
+                        new BuildProjectTarget(),
+                        BuildConfiguration.Development,
+                        layout => layout.EnginePluginVariantWorkspace,
+                        layout => layout.EnginePluginOperationOutputPath,
+                        "Engine-plugin variant is not available for package target build",
+                        "-nocompileeditor");
 
-                    packageEnginePlugin = flowScope.Task("Package Engine-Plugin Example")
+                    global::LocalAutomation.Runtime.ExecutionTaskBuilder packageEnginePlugin = flowScope.Task("Package Engine-Plugin Example")
                         .Describe("Package the code example variant that resolves the built plugin from the engine install")
-                        .WithExecutionLocks(context =>
-                        {
-                            DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
-                            return state.Layout.EnginePluginVariantWorkspace.MutationLocks
-                                .Append(UnrealExecutionLocks.GetAutomationToolLock(state.Engine));
-                        })
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.EnginePluginVariantWorkspace, automationTool: true))
                         .After(buildEnginePluginPackageTarget.Id)
                         .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
-                        .Run(PackageEnginePluginExampleAsync);
+                        .Run(context => PackagePreparedProjectAsync(
+                            context,
+                            "Packaging engine-plugin example",
+                            BuildConfiguration.Development,
+                            layout => layout.EnginePluginVariantWorkspace,
+                            layout => layout.EnginePluginOperationOutputPath,
+                            "Engine-plugin variant is not available for packaging",
+                            "Package engine-plugin example failed"));
 
-                    testEnginePlugin = flowScope.Task("Test Engine-Plugin Example")
+                    flowScope.Task("Test Engine-Plugin Example")
                         .Describe("Launch and validate the packaged code example that resolves the built plugin from the engine install")
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.EnginePluginVariantWorkspace.MutationLocks)
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.EnginePluginVariantWorkspace))
                         .After(packageEnginePlugin.Id)
                         .When(automationOptions.RunTests && deployOptions.TestPackageWithEnginePlugin, automationOptions.RunTests ? "Test Package With Engine Plugin is off." : "Run Tests is off.")
                         .Run(context => TestEnginePluginExampleAsync(context, automationOptions));
@@ -634,113 +620,98 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 global::LocalAutomation.Runtime.ExecutionTaskBuilder blueprintDemoFlow = steps.Task("Blueprint And Demo")
                     .Describe("Build, package, validate, and archive the blueprint and shipping demo outputs after the prepared variant is ready")
                     .After(prepareBlueprintDemoVariant.Id, installEnginePlugin.Id);
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder buildBlueprintPackageTarget = default!;
                 global::LocalAutomation.Runtime.ExecutionTaskBuilder packageBlueprint = default!;
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder copyBlueprintPackageForTest = default!;
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder testBlueprint = default!;
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder demoPackageFlow = default!;
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder buildDemoTarget = default!;
-                global::LocalAutomation.Runtime.ExecutionTaskBuilder packageDemo = default!;
                 blueprintDemoFlow.Children(flowScope =>
                 {
-                    buildBlueprintPackageTarget = flowScope.AddChildOperation(
+                    global::LocalAutomation.Runtime.ExecutionTaskBuilder buildBlueprintPackageTarget = AddTargetBuild(
+                        flowScope,
+                        operationParameters,
                         "Build Blueprint-Only Package Target",
-                        new BuildProjectTarget(),
-                        () => CreateProjectBuildAuthoringParameters(operationParameters, BuildConfiguration.Development, "-nocompileeditor"),
                         "Build the blueprint-only example target after the blueprint/demo variant is prepared and the built plugin is installed into the engine",
-                        context =>
-                            {
-                                DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
-                                Project project = CreateRequiredProject(state.Layout.BlueprintDemoVariantPath, "Blueprint/demo variant is not available for package target build");
-                                global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
-                                parameters.Target = project;
-                                parameters.OutputPathOverride = state.Layout.BlueprintOperationOutputPath;
-                                parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
-                                parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
-                                parameters.GetOptions<AdditionalArgumentsOptions>().Arguments = "-nocompileeditor";
-                                EnableDeployUbtOptions(parameters);
-                                return parameters;
-                            })
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.BlueprintDemoVariantWorkspace.MutationLocks);
+                        new BuildProjectTarget(),
+                        BuildConfiguration.Development,
+                        layout => layout.BlueprintDemoVariantWorkspace,
+                        layout => layout.BlueprintOperationOutputPath,
+                        "Blueprint/demo variant is not available for package target build",
+                        "-nocompileeditor");
 
                     packageBlueprint = flowScope.Task("Package Blueprint-Only Example")
                         .Describe("Package the blueprint-only example variant that resolves the built plugin from the engine install")
-                        .WithExecutionLocks(context =>
-                        {
-                            DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
-                            return state.Layout.BlueprintDemoVariantWorkspace.MutationLocks
-                                .Append(UnrealExecutionLocks.GetAutomationToolLock(state.Engine));
-                        })
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.BlueprintDemoVariantWorkspace, automationTool: true))
                         .After(buildBlueprintPackageTarget.Id)
                         .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
-                        .Run(PackageBlueprintOnlyExampleAsync);
+                        .Run(context => PackagePreparedProjectAsync(
+                            context,
+                            "Packaging blueprint-only example",
+                            BuildConfiguration.Development,
+                            layout => layout.BlueprintDemoVariantWorkspace,
+                            layout => layout.BlueprintOperationOutputPath,
+                            "Blueprint/demo variant is not available for packaging",
+                            "Package blueprint-only example failed"));
                 });
 
                 /* The package task produces the shared staged output, so later blueprint launch validation and demo
                    packaging branches depend on that completed package step instead of being authored as static children
                    under the runnable package task itself. */
-                copyBlueprintPackageForTest = steps.Task("Copy Blueprint Package For Test")
+                global::LocalAutomation.Runtime.ExecutionTaskBuilder copyBlueprintPackageForTest = steps.Task("Copy Blueprint Package For Test")
                     .Describe("Copy the packaged blueprint-only build to a dedicated snapshot so launch validation stays stable while demo packaging recreates the shared staged output")
-                    .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.BlueprintDemoVariantWorkspace.MutationLocks)
+                    .WithExecutionLocks(WorkspaceLocks(layout => layout.BlueprintDemoVariantWorkspace))
                     .After(packageBlueprint.Id)
                     .When(automationOptions.RunTests && deployOptions.TestPackageWithEnginePlugin, automationOptions.RunTests ? "Test Package With Engine Plugin is off." : "Run Tests is off.")
                     .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
                     .Run(CopyBlueprintPackageForTestAsync);
 
-                testBlueprint = steps.Task("Test Blueprint-Only Example")
+                steps.Task("Test Blueprint-Only Example")
                     .Describe("Launch and validate the packaged blueprint-only example that resolves the built plugin from the engine install")
                     .After(copyBlueprintPackageForTest.Id)
                     .When(automationOptions.RunTests && deployOptions.TestPackageWithEnginePlugin, automationOptions.RunTests ? "Test Package With Engine Plugin is off." : "Run Tests is off.")
                     .Run(context => TestBlueprintOnlyExampleAsync(context, automationOptions));
 
-                demoPackageFlow = steps.Task("Demo Package")
+                global::LocalAutomation.Runtime.ExecutionTaskBuilder demoPackageFlow = steps.Task("Demo Package")
                     .Describe("Build and package the shipping demo executable from the prepared blueprint/demo variant once the development blueprint package has been snapshotted for launch validation")
                     .After(packageBlueprint.Id);
+                global::LocalAutomation.Runtime.ExecutionTaskBuilder packageDemo = default!;
                 demoPackageFlow.Children(demoFlowScope =>
                 {
-                    buildDemoTarget = demoFlowScope.AddChildOperation(
+                    AddTargetBuild(
+                        demoFlowScope,
+                        operationParameters,
                         "Build Demo Executable Target",
-                        new BuildProjectTarget(),
-                        () => CreateProjectBuildAuthoringParameters(operationParameters, BuildConfiguration.Shipping, "-nocompileeditor"),
                         "Build the shipping demo target from the prepared blueprint/demo variant in parallel with blueprint launch validation",
-                        context =>
-                            {
-                                DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
-                                Project project = CreateRequiredProject(state.Layout.BlueprintDemoVariantPath, "Blueprint/demo variant is not available for demo target build");
-                                global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
-                                parameters.Target = project;
-                                parameters.OutputPathOverride = state.Layout.DemoOperationOutputPath;
-                                parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
-                                parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Shipping;
-                                parameters.GetOptions<AdditionalArgumentsOptions>().Arguments = "-nocompileeditor";
-                                EnableDeployUbtOptions(parameters);
-                                return parameters;
-                            })
-                        .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.BlueprintDemoVariantWorkspace.MutationLocks);
+                        new BuildProjectTarget(),
+                        BuildConfiguration.Shipping,
+                        layout => layout.BlueprintDemoVariantWorkspace,
+                        layout => layout.DemoOperationOutputPath,
+                        "Blueprint/demo variant is not available for demo target build",
+                        "-nocompileeditor");
 
+                    /* The demo uses the prepared blueprint/demo variant, so the demo artifact does not depend on a mutable
+                       shared project-plugin base instance. */
                     packageDemo = demoFlowScope.Task("Package Demo Executable")
                         .Describe("Package the shipping demo executable from the prepared blueprint/demo variant after the demo target build and blueprint test snapshot are ready")
-                        .WithExecutionLocks(context =>
-                        {
-                            DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
-                            return state.Layout.BlueprintDemoVariantWorkspace.MutationLocks
-                                .Append(UnrealExecutionLocks.GetAutomationToolLock(state.Engine));
-                        })
+                        .WithExecutionLocks(WorkspaceLocks(layout => layout.BlueprintDemoVariantWorkspace, automationTool: true))
                         .After(copyBlueprintPackageForTest.Id)
                         .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
-                        .Run(PackageDemoExecutableAsync);
+                        .Run(context => PackagePreparedProjectAsync(
+                            context,
+                            "Packaging demo executable",
+                            BuildConfiguration.Shipping,
+                            layout => layout.BlueprintDemoVariantWorkspace,
+                            layout => layout.DemoOperationOutputPath,
+                            "Blueprint/demo variant is not available for demo packaging",
+                            "Package demo executable failed"));
                 });
 
                 steps.Task("Archive Example Project Payload")
                     .Describe("Archive the example-project payload from a dedicated archive copy once the blueprint and demo variant is prepared")
-                    .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.BlueprintDemoVariantWorkspace.MutationLocks)
+                    .WithExecutionLocks(WorkspaceLocks(layout => layout.BlueprintDemoVariantWorkspace))
                     .After(prepareBlueprintDemoVariant.Id)
                     .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
                     .Run(ArchiveExampleProjectAsync);
 
                 steps.Task("Archive Demo Executable")
                     .Describe("Archive the packaged demo executable as soon as the demo output exists")
-                    .WithExecutionLocks(context => context.GetData<DeploymentWorkspaceState>().Layout.BlueprintDemoVariantWorkspace.MutationLocks)
+                    .WithExecutionLocks(WorkspaceLocks(layout => layout.BlueprintDemoVariantWorkspace))
                     .After(packageDemo.Id)
                     .WithRetry(WorkspaceFileLockRetryPolicy.Instance)
                     .Run(ArchiveDemoPackageAsync);
@@ -804,7 +775,6 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
 
             context.SetOperationData(workspaceState);
             context.Logger.LogInformation("Stored workspace state for later deployment branches");
-            await Task.CompletedTask;
         }
 
         /// <summary>
@@ -940,15 +910,8 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 .SetTag("trigger", "StepTransition");
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
             using Project projectPluginBase = CreateRequiredProject(state.Layout.ExampleProjectBasePath, "Project-plugin base is not available for editor test");
-            global::LocalAutomation.Runtime.OperationParameters launchEditorParams = CreateParameters();
-            launchEditorParams.Target = projectPluginBase;
-            launchEditorParams.OutputPathOverride = state.Layout.ProjectPluginBaseEditorLaunchOutputPath;
-            launchEditorParams.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
-            launchEditorParams.SetOptions(automationOptions);
             // Editor validation is an automation child process, so Unreal should treat it as a secondary process.
-            ApplyValidationLaunchFlags(launchEditorParams, editorProcess: true);
-
-            await RunChildOperationAsync<LaunchProjectEditor>(launchEditorParams, context, required: true, failureMessage: "Failed to launch project-plugin base in editor", hideChildOperationRootInGraph: true);
+            await RunValidationLaunchAsync<LaunchProjectEditor>(context, projectPluginBase, automationOptions, state.Layout.ProjectPluginBaseEditorLaunchOutputPath, "Failed to launch project-plugin base in editor", editorProcess: true);
             activity.SetTag("result", "Completed");
         }
 
@@ -963,15 +926,8 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 .SetTag("trigger", "StepTransition");
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
             using Project projectPluginBase = CreateRequiredProject(state.Layout.ExampleProjectBasePath, "Project-plugin base is not available for standalone test");
-            global::LocalAutomation.Runtime.OperationParameters launchStandaloneParams = CreateParameters();
-            launchStandaloneParams.Target = projectPluginBase;
-            launchStandaloneParams.OutputPathOverride = state.Layout.ProjectPluginBaseStandaloneLaunchOutputPath;
-            launchStandaloneParams.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
-            launchStandaloneParams.SetOptions(automationOptions);
             // Standalone validation uses the editor executable with -game, so it receives secondary-process semantics too.
-            ApplyValidationLaunchFlags(launchStandaloneParams, editorProcess: true);
-
-            await RunChildOperationAsync<LaunchStandalone>(launchStandaloneParams, context, required: true, failureMessage: "Failed to launch project-plugin base in standalone", hideChildOperationRootInGraph: true);
+            await RunValidationLaunchAsync<LaunchStandalone>(context, projectPluginBase, automationOptions, state.Layout.ProjectPluginBaseStandaloneLaunchOutputPath, "Failed to launch project-plugin base in standalone", editorProcess: true);
             activity.SetTag("result", "Completed");
         }
 
@@ -983,16 +939,14 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         {
             using IDisposable nodeScope = context.Logger.BeginSection("Materializing project-plugin base");
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
-            string exampleProjectPath = state.Layout.ExampleProjectBasePath;
-
             using Project workspaceProject = CreateRequiredProject(state.Layout.WorkspaceProjectPath, "Workspace project is not available for project-plugin base materialization");
             state.Layout.ExampleProjectBaseWorkspace.EnsureReady(context.Logger);
             DeploymentPluginStagingState stagingState = context.GetOperationData<DeploymentPluginStagingState>();
             PluginDeployOptions deployOptions = context.ValidatedOperationParameters.GetOptions<PluginDeployOptions>();
-            using Project exampleProject = new(PluginDeployment.MaterializeProjectPluginBase(state.SourcePlugin.Model,
-                state.HostProject.Model, workspaceProject.Model, state.Engine, exampleProjectPath,
+            PluginDeployment.MaterializeProjectPluginBase(state.SourcePlugin.Model,
+                state.HostProject.Model, workspaceProject.Model, state.Engine, state.Layout.ExampleProjectBasePath,
                 deployOptions.IncludeOtherPlugins, deployOptions.ExcludePlugins, stagingState.MergePluginNames,
-                context.Logger, context.CancellationToken));
+                context.Logger, context.CancellationToken);
             await Task.CompletedTask;
         }
 
@@ -1006,8 +960,8 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
             using Project exampleProject = CreateRequiredProject(state.Layout.ExampleProjectBasePath, "Project-plugin base is not available for plugin installation");
             using Plugin builtPlugin = CreateRequiredPlugin(state.Layout.BuiltPluginPath, "Built plugin is not available for project-plugin base installation");
-            using Plugin installedPlugin = new(PluginDeployment.InstallDistributablePluginIntoProject(
-                builtPlugin.Model, exampleProject.Model, context.Logger, context.CancellationToken));
+            PluginDeployment.InstallDistributablePluginIntoProject(
+                builtPlugin.Model, exampleProject.Model, context.Logger, context.CancellationToken);
             await Task.CompletedTask;
         }
 
@@ -1036,17 +990,10 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         /// Creates one isolated Clang-validation variant from the prebuilt project-plugin base while preserving the
         /// variant workspace's own root project build-output cache.
         /// </summary>
-        private async Task PrepareClangVariantAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
+        private static Task PrepareClangVariantAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
         {
-            using IDisposable nodeScope = context.Logger.BeginSection("Preparing Clang validation variant");
-            DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
-            string sourceProjectPath = state.Layout.ExampleProjectBasePath;
-            string clangVariantPath = state.Layout.ClangVariantPath;
-            using Project sourceProject = CreateRequiredProject(sourceProjectPath, "Project-plugin base is not available for Clang variant materialization");
-            state.Layout.ClangVariantWorkspace.EnsureReady(context.Logger);
-            using Project clangVariant = new(PluginDeployment.PrepareClangVariant(
-                sourceProject.Model, clangVariantPath, context.Logger, context.CancellationToken));
-            await Task.CompletedTask;
+            return PrepareVariantAsync(context, "Preparing Clang validation variant", "Project-plugin base is not available for Clang variant materialization", layout => layout.ClangVariantWorkspace,
+                (state, sourceProject, variantPath) => PluginDeployment.PrepareClangVariant(sourceProject, variantPath, context.Logger, context.CancellationToken));
         }
 
         /// <summary>
@@ -1054,17 +1001,10 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         /// variant workspace's own root project build-output cache, and removing the project-level plugin copy before later
         /// packaging depends on the engine install.
         /// </summary>
-        private async Task PrepareEnginePluginVariantAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
+        private static Task PrepareEnginePluginVariantAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
         {
-            using IDisposable nodeScope = context.Logger.BeginSection("Preparing engine-plugin variant");
-            DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
-            string sourceProjectPath = state.Layout.ExampleProjectBasePath;
-            string engineVariantPath = state.Layout.EnginePluginVariantPath;
-            using Project sourceProject = CreateRequiredProject(sourceProjectPath, "Project-plugin base is not available for engine variant materialization");
-            state.Layout.EnginePluginVariantWorkspace.EnsureReady(context.Logger);
-            using Project engineVariant = new(PluginDeployment.PrepareEnginePluginVariant(
-                sourceProject.Model, engineVariantPath, state.SourcePlugin.Name, context.Logger, context.CancellationToken));
-            await Task.CompletedTask;
+            return PrepareVariantAsync(context, "Preparing engine-plugin variant", "Project-plugin base is not available for engine variant materialization", layout => layout.EnginePluginVariantWorkspace,
+                (state, sourceProject, variantPath) => PluginDeployment.PrepareEnginePluginVariant(sourceProject, variantPath, state.SourcePlugin.Name, context.Logger, context.CancellationToken));
         }
 
         /// <summary>
@@ -1072,17 +1012,30 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         /// workspace's own root project build-output cache, removing the project-level plugin copy, and converting the
         /// project to blueprint-only while preserving the selected sibling plugin set.
         /// </summary>
-        private async Task PrepareBlueprintDemoVariantAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
+        private static Task PrepareBlueprintDemoVariantAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
         {
-            using IDisposable nodeScope = context.Logger.BeginSection("Preparing blueprint and demo variant");
+            return PrepareVariantAsync(context, "Preparing blueprint and demo variant", "Project-plugin base is not available for blueprint/demo variant materialization", layout => layout.BlueprintDemoVariantWorkspace,
+                (state, sourceProject, variantPath) => PluginDeployment.PrepareBlueprintDemoVariant(sourceProject, variantPath, state.SourcePlugin.Name, context.Logger, context.CancellationToken));
+        }
+
+        /// <summary>
+        /// Readies one variant workspace and prepares it from the prebuilt project-plugin base. The action receives the
+        /// workspace state, the base project, and the variant project path.
+        /// </summary>
+        private static Task PrepareVariantAsync(
+            global::LocalAutomation.Runtime.ExecutionTaskContext context,
+            string sectionTitle,
+            string missingBaseMessage,
+            Func<DeploymentWorkspaceLayout, global::LocalAutomation.Runtime.Workspace> getWorkspace,
+            Action<DeploymentWorkspaceState, SB.UnrealUtilities.Project, string> prepareVariant)
+        {
+            using IDisposable nodeScope = context.Logger.BeginSection(sectionTitle);
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
-            string sourceProjectPath = state.Layout.ExampleProjectBasePath;
-            string blueprintVariantPath = state.Layout.BlueprintDemoVariantPath;
-            using Project sourceProject = CreateRequiredProject(sourceProjectPath, "Project-plugin base is not available for blueprint/demo variant materialization");
-            state.Layout.BlueprintDemoVariantWorkspace.EnsureReady(context.Logger);
-            using Project blueprintVariant = new(PluginDeployment.PrepareBlueprintDemoVariant(
-                sourceProject.Model, blueprintVariantPath, state.SourcePlugin.Name, context.Logger, context.CancellationToken));
-            await Task.CompletedTask;
+            using Project sourceProject = CreateRequiredProject(state.Layout.ExampleProjectBasePath, missingBaseMessage);
+            global::LocalAutomation.Runtime.Workspace workspace = getWorkspace(state.Layout);
+            workspace.EnsureReady(context.Logger);
+            prepareVariant(state, sourceProject.Model, workspace.RootPath);
+            return Task.CompletedTask;
         }
 
         /// <summary>
@@ -1120,72 +1073,94 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         }
 
         /// <summary>
-        /// Creates authoring-time package parameters from the source plugin so prepared package subtasks can be previewed.
+        /// Creates child-operation parameters for one target and engine. Plan previews omit the output path and keep the
+        /// inherited one, because workspace output paths exist only at runtime.
         /// </summary>
-        private global::LocalAutomation.Runtime.OperationParameters CreatePluginPackageAuthoringParameters(
+        private static global::LocalAutomation.Runtime.OperationParameters CreateChildParameters(
             global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters,
-            bool strictIncludes)
+            global::LocalAutomation.Runtime.IOperationTarget target,
+            Engine engine,
+            string? outputPath)
         {
-            Plugin plugin = GetRequiredTarget(operationParameters);
-            Engine engine = GetRequiredTargetEngineInstall(operationParameters);
             global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
-            parameters.Target = plugin;
+            parameters.Target = target;
+            parameters.OutputPathOverride = outputPath ?? parameters.OutputPathOverride;
             parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { engine };
+            return parameters;
+        }
 
+        /// <summary>
+        /// Creates plugin-package parameters for the plan preview or the runtime task.
+        /// </summary>
+        private static global::LocalAutomation.Runtime.OperationParameters CreatePluginPackageParameters(
+            global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters,
+            Plugin plugin,
+            Engine engine,
+            bool strictIncludes,
+            string? outputPath = null)
+        {
+            global::LocalAutomation.Runtime.OperationParameters parameters = CreateChildParameters(operationParameters, plugin, engine, outputPath);
             // Child package previews must match the runtime package role instead of inheriting the deploy-wide toggle.
             parameters.GetOptions<PluginBuildOptions>().StrictIncludes = strictIncludes;
             return parameters;
         }
 
         /// <summary>
-        /// Creates authoring-time project-build parameters from the source host project for static child-operation subtasks.
+        /// Creates runtime package parameters for the staged plugin inside the persistent host project.
         /// </summary>
-        private global::LocalAutomation.Runtime.OperationParameters CreateProjectBuildAuthoringParameters(
+        private static global::LocalAutomation.Runtime.OperationParameters CreateStagedPluginPackageParameters(
+            global::LocalAutomation.Runtime.IOperationParameterContext context,
             global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters,
+            bool strictIncludes)
+        {
+            DeploymentWorkspaceState state = context.GetData<DeploymentWorkspaceState>();
+            Plugin packagePlugin = CreateRequiredPlugin(
+                state.Layout.DistributablePluginPackageWorkspace.GetPath("HostProject", "Plugins", state.SourcePlugin.Name),
+                $"Persistent host-project plugin is not available for {(strictIncludes ? "strict include validation" : "packaging")}");
+            /* Strict include validation is intentionally isolated from the distributable package output. Distributable package
+               artifacts use normal BuildPlugin outputs so validation flags do not inflate archives. */
+            string outputPath = strictIncludes ? state.Layout.StrictIncludeValidationOutputPath : state.Layout.BuiltPluginPath;
+            return CreatePluginPackageParameters(operationParameters, packagePlugin, state.Engine, strictIncludes, outputPath);
+        }
+
+        /// <summary>
+        /// Creates target-build parameters for the plan preview or the runtime task. Null additional arguments keep the
+        /// inherited ones.
+        /// </summary>
+        private static global::LocalAutomation.Runtime.OperationParameters CreateBuildParameters(
+            global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters,
+            global::LocalAutomation.Runtime.IOperationTarget target,
+            Engine engine,
             BuildConfiguration configuration,
+            string? outputPath = null,
             string? additionalArguments = null)
         {
-            Plugin plugin = GetRequiredTarget(operationParameters);
-            Engine engine = GetRequiredTargetEngineInstall(operationParameters);
-            global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
-            parameters.Target = plugin.HostProject;
-            parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { engine };
+            global::LocalAutomation.Runtime.OperationParameters parameters = CreateChildParameters(operationParameters, target, engine, outputPath);
             parameters.GetOptions<BuildConfigurationOptions>().Configuration = configuration;
-            if (!string.IsNullOrWhiteSpace(additionalArguments))
+            if (additionalArguments != null)
             {
                 parameters.GetOptions<AdditionalArgumentsOptions>().Arguments = additionalArguments;
             }
 
-            EnableDeployUbtOptions(parameters);
-            return parameters;
-        }
-
-        /// <summary>
-        /// Creates authoring-time plugin-build parameters from the source plugin for static child-operation subtasks.
-        /// </summary>
-        private global::LocalAutomation.Runtime.OperationParameters CreatePluginBuildAuthoringParameters(
-            global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters,
-            UbtCompiler compiler)
-        {
-            Plugin plugin = GetRequiredTarget(operationParameters);
-            Engine engine = GetRequiredTargetEngineInstall(operationParameters);
-            global::LocalAutomation.Runtime.OperationParameters parameters = operationParameters.CreateChild();
-            parameters.Target = plugin;
-            parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { engine };
-            parameters.GetOptions<BuildConfigurationOptions>().Configuration = BuildConfiguration.Development;
-            UbtCompilerOptions compilerOptions = parameters.GetOptions<UbtCompilerOptions>();
-            compilerOptions.Compiler = compiler;
-            compilerOptions.CppStandard = UbtCppStandard.Default;
-            EnableDeployUbtOptions(parameters);
-            return parameters;
-        }
-
-        /// <summary>
-        /// Enables the shared build policy required by every compilation authored by Deploy Plugin.
-        /// </summary>
-        private static void EnableDeployUbtOptions(global::LocalAutomation.Runtime.OperationParameters parameters)
-        {
+            // Every compilation authored by Deploy Plugin requires this shared build policy.
             parameters.GetOptions<UbtOptions>().NoHotReload = true;
+            return parameters;
+        }
+
+        /// <summary>
+        /// Creates Clang plugin-build parameters for the plan preview or the runtime task.
+        /// </summary>
+        private static global::LocalAutomation.Runtime.OperationParameters CreateClangBuildParameters(
+            global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters,
+            Plugin plugin,
+            Engine engine,
+            string? outputPath = null)
+        {
+            global::LocalAutomation.Runtime.OperationParameters parameters = CreateBuildParameters(operationParameters, plugin, engine, BuildConfiguration.Development, outputPath);
+            UbtCompilerOptions compilerOptions = parameters.GetOptions<UbtCompilerOptions>();
+            compilerOptions.Compiler = UbtCompiler.Clang;
+            compilerOptions.CppStandard = UbtCppStandard.Default;
+            return parameters;
         }
 
         /// <summary>
@@ -1194,8 +1169,20 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         /// files from an earlier deploy run. Persistent staging and cook roots are also cleared so warm build caches do not
         /// retain package payloads after those outputs have moved into the session workspace.
         /// </summary>
-        private Task RunPreparedProjectPackageAsync(Project project, DeploymentWorkspaceState state, string outputPath, BuildConfiguration configuration, global::LocalAutomation.Runtime.ExecutionTaskContext context, string failureMessage, bool noDebugInfo = false)
+        private async Task PackagePreparedProjectAsync(
+            global::LocalAutomation.Runtime.ExecutionTaskContext context,
+            string sectionTitle,
+            BuildConfiguration configuration,
+            Func<DeploymentWorkspaceLayout, global::LocalAutomation.Runtime.Workspace> getWorkspace,
+            Func<DeploymentWorkspaceLayout, string> getOutputPath,
+            string missingProjectMessage,
+            string failureMessage)
         {
+            using IDisposable nodeScope = context.Logger.BeginSection(sectionTitle);
+            DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
+            string outputPath = getOutputPath(state.Layout);
+            using Project project = CreateRequiredProject(getWorkspace(state.Layout).RootPath, missingProjectMessage);
+
             // Package and cook output are run-scoped, so clear the whole session package root before UAT writes into it.
             ProjectPackaging.PreparePackageOutputs(project.Model, outputPath, context.Logger, context.CancellationToken);
 
@@ -1212,10 +1199,12 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             parameters.GetOptions<BuildConfigurationOptions>().Configuration = configuration;
 
             // The transient operation name keeps the execution graph readable without adding a public deploy-only operation type.
-            string operationName = configuration == BuildConfiguration.Shipping ? "Package Demo Project" : "Package Prepared Project";
+            bool shipping = configuration == BuildConfiguration.Shipping;
+            string operationName = shipping ? "Package Demo Project" : "Package Prepared Project";
 
-            return RunChildOperationAsync(
-                new ConfiguredBuildCookRunProjectOperation(operationName, PluginDeployment.CreatePreparedProjectPackageRequest(state.Engine.Version, configuration, stagingRootPath, cookOutputPath, noDebugInfo: noDebugInfo)),
+            // Only the shipping demo omits debug information.
+            await RunChildOperationAsync(
+                new ConfiguredBuildCookRunProjectOperation(operationName, PluginDeployment.CreatePreparedProjectPackageRequest(state.Engine.Version, configuration, stagingRootPath, cookOutputPath, noDebugInfo: shipping)),
                 parameters,
                 context,
                 required: true,
@@ -1224,30 +1213,19 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         }
 
         /// <summary>
-        /// Runs one package-launch child operation against the already packaged build output for a branch.
+        /// Runs one validation launch child operation against a prepared project or an already packaged build output.
         /// </summary>
-        private Task RunLaunchPackageAsync(Package package, Engine engine, AutomationOptions automationOptions, global::LocalAutomation.Runtime.ExecutionTaskContext context, string failureMessage, string outputPath)
+        private Task RunValidationLaunchAsync<TOperation>(global::LocalAutomation.Runtime.ExecutionTaskContext context, global::LocalAutomation.Runtime.IOperationTarget target, AutomationOptions automationOptions, string outputPath, string failureMessage, bool editorProcess)
+            where TOperation : global::LocalAutomation.Runtime.Operation, new()
         {
             // Launch parameters are created at runtime because each branch discovers its packaged executable after staging.
             global::LocalAutomation.Runtime.OperationParameters parameters = CreateParameters();
-            parameters.Target = package;
+            parameters.Target = target;
             parameters.OutputPathOverride = outputPath;
-            parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { engine };
+            parameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { context.GetOperationData<DeploymentWorkspaceState>().Engine };
             parameters.SetOptions(automationOptions);
-            ApplyValidationLaunchFlags(parameters, editorProcess: false);
-            return RunChildOperationAsync<LaunchPackage>(parameters, context, required: true, failureMessage: failureMessage, hideChildOperationRootInGraph: true);
-        }
-
-        /// <summary>
-        /// Scheduler wrapper for packaging the shared prebuilt project-plugin base with the plugin installed at project
-        /// level once its explicit target-build step has finished.
-        /// </summary>
-        private async Task PackageProjectPluginExampleAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
-        {
-            using IDisposable nodeScope = context.Logger.BeginSection("Packaging project-plugin example");
-            DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
-            using Project exampleProjectBase = CreateRequiredProject(state.Layout.ExampleProjectBasePath, "Project-plugin base is not available for project-plugin packaging");
-            await RunPreparedProjectPackageAsync(exampleProjectBase, state, state.Layout.ProjectPluginOperationOutputPath, BuildConfiguration.Development, context, "Package project-plugin example failed");
+            ApplyValidationLaunchFlags(parameters, editorProcess);
+            return RunChildOperationAsync<TOperation>(parameters, context, required: true, failureMessage: failureMessage, hideChildOperationRootInGraph: true);
         }
 
         /// <summary>
@@ -1258,7 +1236,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             using IDisposable nodeScope = context.Logger.BeginSection("Testing project-plugin example");
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
             using Package projectPluginPackage = CreateRequiredSessionPackage(state.Layout.ProjectPluginOperationOutputPath, state, "Project-plugin package output is not available for launch");
-            await RunLaunchPackageAsync(projectPluginPackage, state.Engine, automationOptions, context, "Launch and test with project plugin failed", state.Layout.ProjectPluginLaunchOutputPath);
+            await RunValidationLaunchAsync<LaunchPackage>(context, projectPluginPackage, automationOptions, state.Layout.ProjectPluginLaunchOutputPath, "Launch and test with project plugin failed", editorProcess: false);
         }
 
         /// <summary>
@@ -1287,8 +1265,8 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             using IDisposable nodeScope = context.Logger.BeginSection("Installing built plugin to engine");
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
             using Plugin builtPlugin = CreateRequiredPlugin(state.Layout.BuiltPluginPath, "Built plugin is not available for engine installation");
-            using Plugin installedPlugin = new(PluginDeployment.InstallBuiltPluginToEngine(
-                builtPlugin.Model, state.Engine, context.Logger, context.CancellationToken));
+            PluginDeployment.InstallBuiltPluginToEngine(
+                builtPlugin.Model, state.Engine, context.Logger, context.CancellationToken);
             await Task.CompletedTask;
         }
 
@@ -1302,32 +1280,13 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 .SetTag("trigger", "StepTransition");
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
             using Plugin installedPlugin = CreateRequiredPlugin(state.Layout.InstalledEnginePluginPath, "Engine-installed plugin is not available for empty project launch");
-            string emptyProjectPath = state.Layout.EmptyEnginePluginProjectPath;
 
             // The generated project is run-scoped so each deploy launch starts from a descriptor-only project shell.
             using Project emptyProject = new(PluginDeployment.CreateEmptyEnginePluginProject(
-                emptyProjectPath, "EmptyEnginePluginProject", state.Engine, installedPlugin.Name, context.Logger, context.CancellationToken));
-            global::LocalAutomation.Runtime.OperationParameters launchEditorParams = CreateParameters();
-            launchEditorParams.Target = emptyProject;
-            launchEditorParams.OutputPathOverride = state.Layout.EmptyEnginePluginProjectEditorLaunchOutputPath;
-            launchEditorParams.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { state.Engine };
-            launchEditorParams.SetOptions(automationOptions);
+                state.Layout.EmptyEnginePluginProjectPath, "EmptyEnginePluginProject", state.Engine, installedPlugin.Name, context.Logger, context.CancellationToken));
             // Empty-project editor validation is a throwaway automation child process.
-            ApplyValidationLaunchFlags(launchEditorParams, editorProcess: true);
-
-            await RunChildOperationAsync<LaunchProjectEditor>(launchEditorParams, context, required: true, failureMessage: "Failed to launch empty engine-plugin project in editor", hideChildOperationRootInGraph: true);
+            await RunValidationLaunchAsync<LaunchProjectEditor>(context, emptyProject, automationOptions, state.Layout.EmptyEnginePluginProjectEditorLaunchOutputPath, "Failed to launch empty engine-plugin project in editor", editorProcess: true);
             activity.SetTag("result", "Completed");
-        }
-
-        /// <summary>
-        /// Scheduler wrapper for packaging the engine-plugin example.
-        /// </summary>
-        private async Task PackageEnginePluginExampleAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
-        {
-            using IDisposable nodeScope = context.Logger.BeginSection("Packaging engine-plugin example");
-            DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
-            using Project engineVariant = CreateRequiredProject(state.Layout.EnginePluginVariantPath, "Engine-plugin variant is not available for packaging");
-            await RunPreparedProjectPackageAsync(engineVariant, state, state.Layout.EnginePluginOperationOutputPath, BuildConfiguration.Development, context, "Package engine-plugin example failed");
         }
 
         /// <summary>
@@ -1338,19 +1297,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             using IDisposable nodeScope = context.Logger.BeginSection("Testing engine-plugin example");
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
             using Package enginePluginPackage = CreateRequiredSessionPackage(state.Layout.EnginePluginOperationOutputPath, state, "Engine-plugin package output is not available for launch");
-            await RunLaunchPackageAsync(enginePluginPackage, state.Engine, automationOptions, context, "Launch and test engine-plugin example failed", state.Layout.EnginePluginLaunchOutputPath);
-        }
-
-        /// <summary>
-        /// Scheduler wrapper for packaging the blueprint-only example.
-        /// </summary>
-        private async Task PackageBlueprintOnlyExampleAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
-        {
-            using IDisposable nodeScope = context.Logger.BeginSection("Packaging blueprint-only example");
-            DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
-            using Project blueprintVariant = CreateRequiredProject(state.Layout.BlueprintDemoVariantPath, "Blueprint/demo variant is not available for packaging");
-
-            await RunPreparedProjectPackageAsync(blueprintVariant, state, state.Layout.BlueprintOperationOutputPath, BuildConfiguration.Development, context, "Package blueprint-only example failed");
+            await RunValidationLaunchAsync<LaunchPackage>(context, enginePluginPackage, automationOptions, state.Layout.EnginePluginLaunchOutputPath, "Launch and test engine-plugin example failed", editorProcess: false);
         }
 
         /// <summary>
@@ -1361,7 +1308,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             using IDisposable nodeScope = context.Logger.BeginSection("Testing blueprint-only example");
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
             using Package package = CreateRequiredPackage(state.Layout.BlueprintTestPackageSnapshotPath, "Blueprint package test snapshot is not available for launch");
-            await RunLaunchPackageAsync(package, state.Engine, automationOptions, context, "Launch and test blueprint-only example failed", state.Layout.BlueprintLaunchOutputPath);
+            await RunValidationLaunchAsync<LaunchPackage>(context, package, automationOptions, state.Layout.BlueprintLaunchOutputPath, "Launch and test blueprint-only example failed", editorProcess: false);
         }
 
         /// <summary>
@@ -1384,33 +1331,6 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         }
 
         /// <summary>
-        /// Packages the shipping demo from the prepared blueprint/demo variant so the demo artifact no longer depends on a
-        /// mutable shared project-plugin base instance.
-        /// </summary>
-        private async Task PackageDemoExecutableAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
-        {
-            using IDisposable nodeScope = context.Logger.BeginSection("Packaging demo executable");
-            DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
-            string demoPackagePath = state.Layout.DemoOperationOutputPath;
-
-            using Project demoVariant = CreateRequiredProject(state.Layout.BlueprintDemoVariantPath, "Blueprint/demo variant is not available for demo packaging");
-            await RunPreparedProjectPackageAsync(demoVariant, state, demoPackagePath, BuildConfiguration.Shipping, context, "Package demo executable failed", noDebugInfo: true);
-        }
-
-        /// <summary>
-        /// Returns one archive zip path that must already exist before the final copy stage runs.
-        /// </summary>
-        private static string GetRequiredArchiveFile(string archiveZipPath, string failureMessage)
-        {
-            if (!File.Exists(archiveZipPath))
-            {
-                throw new FileNotFoundException(failureMessage, archiveZipPath);
-            }
-
-            return archiveZipPath;
-        }
-
-        /// <summary>
         /// Copies one produced archive zip to the configured archive output directory when the deploy options request an
         /// external archive location.
         /// </summary>
@@ -1430,7 +1350,25 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 throw new Exception($"Could not resolve archive output: {archiveOutputPath}");
             }
 
-            FileUtils.CopyFile(GetRequiredArchiveFile(archiveZipPath, $"Archive zip is missing: {Path.GetFileName(archiveZipPath)}"), archiveOutputPath, true, true);
+            // The archive must already exist before the final copy stage runs.
+            if (!File.Exists(archiveZipPath))
+            {
+                throw new FileNotFoundException($"Archive zip is missing: {Path.GetFileName(archiveZipPath)}", archiveZipPath);
+            }
+
+            FileUtils.CopyFile(archiveZipPath, archiveOutputPath, true, true);
+        }
+
+        /// <summary>
+        /// Replaces one archive with the current content of a directory and copies the archive to the configured output.
+        /// </summary>
+        private async Task ArchiveDirectoryAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context, string directoryPath, string archiveFileName, bool includeBaseDirectory)
+        {
+            string archiveZipPath = await GetArchiveZipPathAsync(context, archiveFileName);
+            Directory.CreateDirectory(Path.GetDirectoryName(archiveZipPath)!);
+            FileUtils.DeleteFileIfExists(archiveZipPath);
+            FileUtils.CreateZipFromDirectory(directoryPath, archiveZipPath, includeBaseDirectory, context.Logger);
+            CopyArchiveToOutputIfConfigured(context, archiveZipPath);
         }
 
         /// <summary>
@@ -1441,15 +1379,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             using IDisposable nodeScope = context.Logger.BeginSection("Archiving plugin source");
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
             using Plugin stagingPlugin = CreateRequiredPlugin(state.Layout.StagingPluginPath, "Staged plugin is not available for source archiving");
-            string archivePrefix = await BuildArchivePrefixAsync(state);
-            string archivePath = Path.Combine(GetOutputPath(context.ValidatedOperationParameters), "Archives");
-            string pluginSourceArchiveZipPath = GetArchiveZipPath(context.ValidatedOperationParameters, archivePrefix, "PluginSource.zip");
-
-            Directory.CreateDirectory(archivePath);
-            FileUtils.DeleteFileIfExists(pluginSourceArchiveZipPath);
-            FileUtils.CreateZipFromDirectory(stagingPlugin.Model.PluginPath, pluginSourceArchiveZipPath, true, context.Logger);
-            CopyArchiveToOutputIfConfigured(context, pluginSourceArchiveZipPath);
-            await Task.CompletedTask;
+            await ArchiveDirectoryAsync(context, stagingPlugin.Model.PluginPath, "PluginSource.zip", includeBaseDirectory: true);
         }
 
         /// <summary>
@@ -1458,24 +1388,14 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         private async Task ArchivePluginBuildAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
         {
             using IDisposable nodeScope = context.Logger.BeginSection("Archiving plugin build");
-            PluginDeployOptions deployOptions = context.ValidatedOperationParameters.GetOptions<PluginDeployOptions>();
-            if (!deployOptions.ArchivePluginBuild)
+            if (!context.ValidatedOperationParameters.GetOptions<PluginDeployOptions>().ArchivePluginBuild)
             {
-                await Task.CompletedTask;
                 return;
             }
 
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
             using Plugin builtPlugin = CreateRequiredPlugin(state.Layout.BuiltPluginPath, "Built plugin is not available for archiving");
-            string archivePrefix = await BuildArchivePrefixAsync(state);
-            string archivePath = Path.Combine(GetOutputPath(context.ValidatedOperationParameters), "Archives");
-            string pluginBuildZipPath = GetArchiveZipPath(context.ValidatedOperationParameters, archivePrefix, "PluginBuild.zip");
-
-            Directory.CreateDirectory(archivePath);
-            FileUtils.DeleteFileIfExists(pluginBuildZipPath);
-            FileUtils.CreateZipFromDirectory(builtPlugin.Model.PluginPath, pluginBuildZipPath, true, context.Logger);
-            CopyArchiveToOutputIfConfigured(context, pluginBuildZipPath);
-            await Task.CompletedTask;
+            await ArchiveDirectoryAsync(context, builtPlugin.Model.PluginPath, "PluginBuild.zip", includeBaseDirectory: true);
         }
 
         /// <summary>
@@ -1485,23 +1405,18 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         private async Task ArchiveExampleProjectAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
         {
             using IDisposable nodeScope = context.Logger.BeginSection("Archiving example project");
-            PluginDeployOptions deployOptions = context.ValidatedOperationParameters.GetOptions<PluginDeployOptions>();
-            if (!deployOptions.ArchiveExampleProject)
+            if (!context.ValidatedOperationParameters.GetOptions<PluginDeployOptions>().ArchiveExampleProject)
             {
-                await Task.CompletedTask;
                 return;
             }
 
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
-            string archiveProjectPath = state.Layout.ExampleArchiveProjectPath;
-            string archivePrefix = await BuildArchivePrefixAsync(state);
-            string exampleProjectZipPath = GetArchiveZipPath(context.ValidatedOperationParameters, archivePrefix, "ExampleProject.zip");
+            string exampleProjectZipPath = await GetArchiveZipPathAsync(context, "ExampleProject.zip");
 
             using Project blueprintVariant = CreateRequiredProject(state.Layout.BlueprintDemoVariantPath, "Blueprint/demo variant is not available for archive materialization");
-            PluginDeployment.CreateExampleProjectArchive(blueprintVariant.Model, archiveProjectPath, exampleProjectZipPath,
+            PluginDeployment.CreateExampleProjectArchive(blueprintVariant.Model, state.Layout.ExampleArchiveProjectPath, exampleProjectZipPath,
                 context.Logger, context.CancellationToken);
             CopyArchiveToOutputIfConfigured(context, exampleProjectZipPath);
-            await Task.CompletedTask;
         }
 
         /// <summary>
@@ -1510,24 +1425,14 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         private async Task ArchiveDemoPackageAsync(global::LocalAutomation.Runtime.ExecutionTaskContext context)
         {
             using IDisposable nodeScope = context.Logger.BeginSection("Archiving demo package");
-            PluginDeployOptions deployOptions = context.ValidatedOperationParameters.GetOptions<PluginDeployOptions>();
-            if (!deployOptions.ArchiveDemoPackage)
+            if (!context.ValidatedOperationParameters.GetOptions<PluginDeployOptions>().ArchiveDemoPackage)
             {
-                await Task.CompletedTask;
                 return;
             }
 
             DeploymentWorkspaceState state = context.GetOperationData<DeploymentWorkspaceState>();
             using Package demoPackage = CreateRequiredSessionPackage(state.Layout.DemoOperationOutputPath, state, "Demo package output is not available for archiving");
-            string archivePrefix = await BuildArchivePrefixAsync(state);
-            string archivePath = Path.Combine(GetOutputPath(context.ValidatedOperationParameters), "Archives");
-            string demoPackageZipPath = GetArchiveZipPath(context.ValidatedOperationParameters, archivePrefix, "DemoPackage.zip");
-
-            Directory.CreateDirectory(archivePath);
-            FileUtils.DeleteFileIfExists(demoPackageZipPath);
-            FileUtils.CreateZipFromDirectory(demoPackage.TargetPath, demoPackageZipPath, false, context.Logger);
-            CopyArchiveToOutputIfConfigured(context, demoPackageZipPath);
-            await Task.CompletedTask;
+            await ArchiveDirectoryAsync(context, demoPackage.TargetPath, "DemoPackage.zip", includeBaseDirectory: false);
         }
     }
 

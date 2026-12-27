@@ -90,12 +90,7 @@ namespace LocalAutomation.Extensions.Unreal.Deployment
             foreach (string file in Directory.EnumerateFiles(sourcePath, "*.*", SearchOption.AllDirectories))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                string? firstLine;
-                using (StreamReader reader = new(file))
-                {
-                    firstLine = reader.ReadLine();
-                }
-
+                string? firstLine = File.ReadLines(file).FirstOrDefault();
                 if (firstLine == expectedComment)
                 {
                     continue;
@@ -208,35 +203,21 @@ namespace LocalAutomation.Extensions.Unreal.Deployment
         public static string BuildArchivePrefix(Plugin plugin, EngineVersion engineVersion, string? branchName)
         {
             PluginDescriptor pluginDescriptor = plugin.PluginDescriptor;
-            bool standardBranch = true;
-            if (!string.IsNullOrEmpty(branchName))
-            {
-                string[] standardBranchNames = { "master", "develop", "development" };
-                string[] standardBranchPrefixes = { "version/", "release/", "hotfix/" };
-                standardBranch = standardBranchNames.Contains(branchName, StringComparer.InvariantCultureIgnoreCase) ||
-                                 standardBranchPrefixes.Any(prefix => branchName.StartsWith(prefix, StringComparison.InvariantCultureIgnoreCase));
-            }
-
-            string archivePrefix = plugin.Name;
-            if (pluginDescriptor.IsBetaVersion)
-            {
-                archivePrefix += "_beta";
-            }
-
-            string pluginVersionString = pluginDescriptor.VersionName;
-            string fullPluginVersionString = pluginVersionString;
+            string[] standardBranchNames = { "master", "develop", "development" };
+            string[] standardBranchPrefixes = { "version/", "release/", "hotfix/" };
+            string version = pluginDescriptor.VersionName;
+            // Only a nonstandard branch that neither version already names becomes a version suffix.
             if (!string.IsNullOrEmpty(branchName) &&
-                !pluginDescriptor.VersionName.Contains(branchName) &&
+                !version.Contains(branchName) &&
                 !engineVersion.ToString().Contains(branchName) &&
-                !standardBranch)
+                !standardBranchNames.Contains(branchName, StringComparer.InvariantCultureIgnoreCase) &&
+                !standardBranchPrefixes.Any(prefix => branchName.StartsWith(prefix, StringComparison.InvariantCultureIgnoreCase)))
             {
-                fullPluginVersionString = $"{pluginVersionString}-{branchName.Replace("/", "-")}";
+                version += $"-{branchName.Replace("/", "-")}";
             }
 
-            archivePrefix += $"_{fullPluginVersionString}";
-            archivePrefix += $"_UE{engineVersion.MajorMinorString}";
-            archivePrefix += "_";
-            return archivePrefix;
+            string betaLabel = pluginDescriptor.IsBetaVersion ? "_beta" : string.Empty;
+            return $"{plugin.Name}{betaLabel}_{version}_UE{engineVersion.MajorMinorString}_";
         }
 
         /// <summary>Prepares the project-plugin base with selected unmerged siblings, engine association and deployment version.</summary>
@@ -245,15 +226,8 @@ namespace LocalAutomation.Extensions.Unreal.Deployment
             IReadOnlySet<string> mergedPluginNames, ILogger logger, CancellationToken cancellationToken = default)
         {
             IReadOnlySet<string> includedSiblingPluginNames = GetIncludedSiblingPluginNames(hostProject, sourcePlugin.Name, includeOtherPlugins, excludePlugins, mergedPluginNames);
-            FileMaterializer.MaterializeDirectory(workspaceProject.ProjectPath, exampleProjectPath,
-                UnrealMaterializationSpecs.CreateProject(workspaceProject.UProjectPath, GetPluginDirectories(workspaceProject, includedSiblingPluginNames)),
-                message => logger.LogInformation("{Message}", message), cancellationToken, mirrorDirectories: true);
-            if (!ProjectPaths.Instance.IsTargetDirectory(exampleProjectPath))
-            {
-                throw new InvalidOperationException($"Project-plugin base was not materialized successfully: {exampleProjectPath}");
-            }
-
-            Project exampleProject = new(exampleProjectPath);
+            FileMaterializationSpec projectInputs = UnrealMaterializationSpecs.CreateProject(workspaceProject.UProjectPath, GetPluginDirectories(workspaceProject, includedSiblingPluginNames));
+            Project exampleProject = MaterializeProject(workspaceProject, exampleProjectPath, projectInputs, "Project-plugin base was not materialized successfully", logger, cancellationToken);
             UpdateProjectDescriptorForArchive(exampleProject, engine.Version);
             logger.LogInformation($"Updated project descriptor for archive: EngineAssociation = {engine.Version}");
             string exampleProjectVersion = ProjectConfig.BuildVersionWithEnginePrefix(sourcePlugin.PluginDescriptor.VersionName, engine.Version);
@@ -311,12 +285,24 @@ namespace LocalAutomation.Extensions.Unreal.Deployment
         /// <summary>Materializes editor and plugin outputs while preserving each variant's own root project build-output cache.</summary>
         private static Project MaterializePrebuiltProjectVariant(Project sourceProject, string destinationPath, string failureMessage, ILogger logger, CancellationToken cancellationToken)
         {
-            List<string> pluginDirectories = sourceProject.Plugins.Select(plugin => plugin.PluginPath).ToList();
-            FileMaterializationSpec variantSpec = UnrealMaterializationSpecs.CreateProject(sourceProject.UProjectPath, pluginDirectories, includePluginBuildOutputs: true);
+            FileMaterializationSpec variantSpec = CreateSpecWithPluginOutputs(sourceProject);
             // Editor receipts are required by BuildCookRun when editor compilation is disabled, but game executable
             // outputs remain owned by each destination project workspace so persistent variant caches stay isolated.
             ProjectEditorBuildOutputs.AddTo(variantSpec, sourceProject);
-            FileMaterializer.MaterializeDirectory(sourceProject.ProjectPath, destinationPath, variantSpec,
+            return MaterializeProject(sourceProject, destinationPath, variantSpec, failureMessage, logger, cancellationToken);
+        }
+
+        /// <summary>Selects the authored project files and every project plugin together with its build outputs.</summary>
+        internal static FileMaterializationSpec CreateSpecWithPluginOutputs(Project project)
+        {
+            List<string> pluginDirectories = project.Plugins.Select(plugin => plugin.PluginPath).ToList();
+            return UnrealMaterializationSpecs.CreateProject(project.UProjectPath, pluginDirectories, includePluginBuildOutputs: true);
+        }
+
+        /// <summary>Mirrors the selected project inputs and requires a valid project at the destination.</summary>
+        internal static Project MaterializeProject(Project sourceProject, string destinationPath, FileMaterializationSpec spec, string failureMessage, ILogger logger, CancellationToken cancellationToken)
+        {
+            FileMaterializer.MaterializeDirectory(sourceProject.ProjectPath, destinationPath, spec,
                 message => logger.LogInformation("{Message}", message), cancellationToken, mirrorDirectories: true);
             if (!ProjectPaths.Instance.IsTargetDirectory(destinationPath))
             {
@@ -387,16 +373,7 @@ namespace LocalAutomation.Extensions.Unreal.Deployment
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(exampleProjectZipPath))!);
             FileUtils.DeleteDirectoryIfExists(archiveProjectPath, logger);
             // Source example archives omit root project binaries but must keep each code plugin's packaged module outputs.
-            List<string> pluginDirectories = blueprintVariant.Plugins.Select(plugin => plugin.PluginPath).ToList();
-            FileMaterializationSpec archiveProjectSpec = UnrealMaterializationSpecs.CreateProject(blueprintVariant.UProjectPath, pluginDirectories, includePluginBuildOutputs: true);
-            FileMaterializer.MaterializeDirectory(blueprintVariant.ProjectPath, archiveProjectPath, archiveProjectSpec,
-                message => logger.LogInformation("{Message}", message), cancellationToken, mirrorDirectories: true);
-            if (!ProjectPaths.Instance.IsTargetDirectory(archiveProjectPath))
-            {
-                throw new InvalidOperationException($"Example-project archive copy is not available: {archiveProjectPath}");
-            }
-
-            Project archiveProject = new(archiveProjectPath);
+            Project archiveProject = MaterializeProject(blueprintVariant, archiveProjectPath, CreateSpecWithPluginOutputs(blueprintVariant), "Example-project archive copy is not available", logger, cancellationToken);
             string[] allowedExampleProjectSubDirectoryNames = { "Content", "Config", "Plugins" };
             FileUtils.DeleteOtherSubdirectories(archiveProject.ProjectPath, allowedExampleProjectSubDirectoryNames);
             FileUtils.DeleteFilesWithExtension(archiveProject.ProjectPath, new[] { ".pdb" }, SearchOption.AllDirectories);
@@ -406,25 +383,20 @@ namespace LocalAutomation.Extensions.Unreal.Deployment
 
         /// <summary>Resolves siblings that remain separate project plugins during deployment validation.</summary>
         private static IReadOnlySet<string> GetIncludedSiblingPluginNames(Project referenceProject, string targetPluginName,
-            bool includeOtherPlugins, string excludePlugins, IReadOnlySet<string>? additionallyExcludedPluginNames = null)
+            bool includeOtherPlugins, string excludePlugins, IEnumerable<string>? additionallyExcludedPluginNames = null)
         {
-            HashSet<string> excludedPluginNames = GetExcludedPluginNames(excludePlugins);
-            if (additionallyExcludedPluginNames != null)
+            HashSet<string> siblingPluginNames = new(StringComparer.OrdinalIgnoreCase);
+            if (includeOtherPlugins)
             {
-                excludedPluginNames.UnionWith(additionallyExcludedPluginNames);
+                // Name selection reads standalone plugin models; runtime target lifetime belongs to operation entry points.
+                siblingPluginNames.UnionWith(referenceProject.Plugins.Select(plugin => plugin.Name));
+                siblingPluginNames.Remove(targetPluginName);
+                // The user enters the sibling exclusions as comma-delimited plugin names.
+                siblingPluginNames.ExceptWith(excludePlugins.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+                siblingPluginNames.ExceptWith(additionallyExcludedPluginNames ?? Enumerable.Empty<string>());
             }
 
-            if (!includeOtherPlugins)
-            {
-                return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            }
-
-            // Name selection reads standalone plugin models; runtime target lifetime belongs to operation entry points.
-            return referenceProject.Plugins
-                .Where(plugin => !plugin.Name.Equals(targetPluginName, StringComparison.OrdinalIgnoreCase))
-                .Where(plugin => !excludedPluginNames.Contains(plugin.Name))
-                .Select(plugin => plugin.Name)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return siblingPluginNames;
         }
 
         /// <summary>
@@ -438,24 +410,14 @@ namespace LocalAutomation.Extensions.Unreal.Deployment
                 .ToList();
         }
 
-        /// <summary>Parses comma-delimited sibling exclusions into case-insensitive plugin names.</summary>
-        private static HashSet<string> GetExcludedPluginNames(string excludePlugins)
-        {
-            return excludePlugins.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        }
-
         /// <summary>Stamps archive plugin and engine versions while retaining unmodeled descriptor fields.</summary>
         private static void UpdatePluginDescriptorForArchive(PluginDescriptor sourceDescriptor, Plugin plugin, EngineVersion engineVersion)
         {
             JObject pluginDescriptor = JObject.Parse(File.ReadAllText(plugin.UPluginPath));
-            bool modified = false;
             // Check version name - use same format as example project
-            string desiredVersionName = ProjectConfig.BuildVersionWithEnginePrefix(sourceDescriptor.VersionName, engineVersion);
-            modified |= pluginDescriptor.Set("VersionName", desiredVersionName);
+            bool modified = pluginDescriptor.Set("VersionName", ProjectConfig.BuildVersionWithEnginePrefix(sourceDescriptor.VersionName, engineVersion));
             // Check engine version
-            EngineVersion desiredEngineMajorMinorVersion = engineVersion.WithPatch(0);
-            modified |= pluginDescriptor.Set("EngineVersion", desiredEngineMajorMinorVersion.ToString());
+            modified |= pluginDescriptor.Set("EngineVersion", engineVersion.WithPatch(0).ToString());
             if (modified)
             {
                 File.WriteAllText(plugin.UPluginPath, pluginDescriptor.ToString());
@@ -466,11 +428,8 @@ namespace LocalAutomation.Extensions.Unreal.Deployment
         private static void UpdateProjectDescriptorForArchive(Project project, EngineVersion engineVersion)
         {
             JObject projectDescriptor = JObject.Parse(File.ReadAllText(project.UProjectPath));
-            bool modified = false;
             // Check engine association - use major.minor format
-            string desiredEngineAssociation = engineVersion.MajorMinorString;
-            modified |= projectDescriptor.Set("EngineAssociation", desiredEngineAssociation);
-            if (modified)
+            if (projectDescriptor.Set("EngineAssociation", engineVersion.MajorMinorString))
             {
                 File.WriteAllText(project.UProjectPath, projectDescriptor.ToString());
                 project.LoadDescriptor();

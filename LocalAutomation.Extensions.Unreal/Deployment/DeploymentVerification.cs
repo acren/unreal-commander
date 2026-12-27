@@ -8,7 +8,6 @@ using SB.FileMaterialization;
 using Microsoft.Extensions.Logging;
 using Semver;
 using SB.SystemUtilities.IO;
-using SB.UnrealMaterialization;
 using SB.UnrealUtilities;
 
 namespace LocalAutomation.Extensions.Unreal.Deployment;
@@ -62,17 +61,10 @@ public static class DeploymentVerification
     public static string FindExampleProjectZip(Plugin plugin, string archiveRoot, Engine engine)
     {
         SemVersion pluginVersion = plugin.PluginDescriptor.SemVersion;
-        string[] zipPaths = Directory.GetFiles(archiveRoot, "*.zip", SearchOption.AllDirectories);
-        List<ExampleProjectZipInfo> candidates = new();
-        foreach (string path in zipPaths)
-        {
-            ExampleProjectZipInfo info = new(path);
-            if (info.IsExampleProject && info.PluginName == plugin.Name)
-            {
-                candidates.Add(info);
-            }
-        }
-
+        List<ExampleProjectZipInfo> candidates = Directory.GetFiles(archiveRoot, "*.zip", SearchOption.AllDirectories)
+            .Select(path => new ExampleProjectZipInfo(path))
+            .Where(info => info.IsExampleProject && info.PluginName == plugin.Name)
+            .ToList();
         if (candidates.Count == 0)
         {
             throw new Exception("No valid zips");
@@ -110,20 +102,11 @@ public static class DeploymentVerification
     public static Project PrepareProject(Project source, string destinationPath, ILogger logger, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        List<string> pluginDirectories = source.Plugins.Select(plugin => plugin.PluginPath).ToList();
         /* Archived project-plugin binaries let Unreal load enabled plugins before direct target builds refresh
            project-owned receipts and executables. The destination retains its own root build-output cache. */
-        FileMaterializationSpec projectInputs = UnrealMaterializationSpecs.CreateProject(source.UProjectPath, pluginDirectories, includePluginBuildOutputs: true);
+        FileMaterializationSpec projectInputs = PluginDeployment.CreateSpecWithPluginOutputs(source);
         logger.LogInformation("Refreshing verification project workspace from '{SourceProjectPath}' to '{WorkspacePath}'.", source.ProjectPath, destinationPath);
-        FileMaterializer.MaterializeDirectory(source.ProjectPath, destinationPath, projectInputs,
-            message => logger.LogInformation("{Message}", message), cancellationToken, mirrorDirectories: true);
-
-        if (!ProjectPaths.Instance.IsTargetDirectory(destinationPath))
-        {
-            throw new InvalidOperationException($"Verification project workspace is not a valid project after refresh: {destinationPath}");
-        }
-
-        Project project = new(destinationPath);
+        Project project = PluginDeployment.MaterializeProject(source, destinationPath, projectInputs, "Verification project workspace is not a valid project after refresh", logger, cancellationToken);
         if (!project.IsValid)
         {
             throw new Exception($"Couldn't create project from prepared workspace {destinationPath}");
@@ -157,8 +140,8 @@ public static class DeploymentVerification
             }
 
             PluginName = split[0];
-            PluginVersion = split.Length > 1 ? SemVersion.Parse(split[1], SemVersionStyles.Any) : null;
-            EngineVersion = split.Length > 2 ? SemVersion.Parse(split[2].Replace("UE", ""), SemVersionStyles.Any) : null;
+            PluginVersion = SemVersion.Parse(split[1], SemVersionStyles.Any);
+            EngineVersion = SemVersion.Parse(split[2].Replace("UE", ""), SemVersionStyles.Any);
         }
     }
 }

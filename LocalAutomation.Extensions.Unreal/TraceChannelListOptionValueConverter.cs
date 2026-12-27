@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using LocalAutomation.Extensions.Abstractions;
-using Newtonsoft.Json.Linq;
 using SB.UnrealUtilities;
 
 namespace LocalAutomation.Extensions.Unreal;
@@ -22,11 +21,7 @@ public sealed class TraceChannelListOptionValueConverter : ISettingValueConverte
     /// </summary>
     public bool CanConvert(Type valueType)
     {
-        return valueType.IsArray && valueType.GetElementType() == typeof(TraceChannel)
-               || valueType.IsGenericType
-               && (valueType.GetGenericTypeDefinition() == typeof(List<>)
-                   || valueType.GetGenericTypeDefinition() == typeof(IReadOnlyList<>))
-               && valueType.GetGenericArguments()[0] == typeof(TraceChannel);
+        return ListOptionValues.IsListOf<TraceChannel>(valueType);
     }
 
     /// <summary>
@@ -44,23 +39,10 @@ public sealed class TraceChannelListOptionValueConverter : ISettingValueConverte
     /// </summary>
     public object? Deserialize(Type valueType, object? persistedValue)
     {
-        IEnumerable<string?> keys = persistedValue switch
-        {
-            JArray jsonArray => jsonArray.Values<string>(),
-            IEnumerable<string> rawStrings => rawStrings,
-            _ => Array.Empty<string?>()
-        };
-
-        List<TraceChannel> restoredChannels = new();
-        foreach (string key in keys.Where(static item => !string.IsNullOrWhiteSpace(item)).Select(static item => item!))
-        {
-            TraceChannel? channel = TraceChannels.Channels.FirstOrDefault(item => string.Equals(item.Key, key, StringComparison.OrdinalIgnoreCase));
-            if (channel != null)
-            {
-                restoredChannels.Add(channel);
-            }
-        }
-
-        return restoredChannels.ToArray();
+        // Keys without a known channel are dropped from the restored selection.
+        return ListOptionValues.ReadTokens(persistedValue)
+            .Select(key => TraceChannels.Channels.FirstOrDefault(channel => string.Equals(channel.Key, key, StringComparison.OrdinalIgnoreCase)))
+            .OfType<TraceChannel>()
+            .ToArray();
     }
 }

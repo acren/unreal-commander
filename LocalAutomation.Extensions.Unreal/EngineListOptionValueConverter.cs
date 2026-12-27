@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using LocalAutomation.Extensions.Abstractions;
-using Newtonsoft.Json.Linq;
 using SB.UnrealUtilities;
 
 namespace LocalAutomation.Extensions.Unreal;
@@ -22,11 +21,7 @@ public sealed class EngineListOptionValueConverter : ISettingValueConverter
     /// </summary>
     public bool CanConvert(Type valueType)
     {
-        return valueType.IsArray && valueType.GetElementType() == typeof(Engine)
-               || valueType.IsGenericType
-               && (valueType.GetGenericTypeDefinition() == typeof(List<>)
-                   || valueType.GetGenericTypeDefinition() == typeof(IReadOnlyList<>))
-               && valueType.GetGenericArguments()[0] == typeof(Engine);
+        return ListOptionValues.IsListOf<Engine>(valueType);
     }
 
     /// <summary>
@@ -45,25 +40,9 @@ public sealed class EngineListOptionValueConverter : ISettingValueConverter
     /// </summary>
     public object? Deserialize(Type valueType, object? persistedValue)
     {
-        IEnumerable<string?> enginePaths = persistedValue switch
-        {
-            JArray jsonArray => jsonArray.Values<string>(),
-            IEnumerable<string> rawStrings => rawStrings,
-            _ => Array.Empty<string?>()
-        };
-
         /* Missing installations stay selected so that operation validation can report them. Dropping them could empty the
-           selection, which means "use the target's engine". */
-        return ToSelectionList(enginePaths
-            .Where(static item => !string.IsNullOrWhiteSpace(item))
-            .Select(static path => new Engine(path!)));
-    }
-
-    /// <summary>
-    /// Materializes the restored engines into the immutable selection shape the runtime option model exposes.
-    /// </summary>
-    private static IReadOnlyList<Engine> ToSelectionList(IEnumerable<Engine> engines)
-    {
-        return engines.ToArray();
+           selection, which means "use the target's engine". The array is the immutable selection shape that the runtime
+           option model exposes. */
+        return ListOptionValues.ReadTokens(persistedValue).Select(static path => new Engine(path)).ToArray();
     }
 }

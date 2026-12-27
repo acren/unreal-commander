@@ -38,10 +38,7 @@ public sealed class UnrealExtensionModule : IExtensionModule
     /// </summary>
     public void Register(IExtensionRegistry registry)
     {
-        if (registry == null)
-        {
-            throw new ArgumentNullException(nameof(registry));
-        }
+        ArgumentNullException.ThrowIfNull(registry);
 
         registry.RegisterTargetFactory(new UnrealPathTargetFactory());
         registry.RegisterSettingValueConverter(new EngineListOptionValueConverter());
