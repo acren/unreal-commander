@@ -22,40 +22,27 @@ public sealed class ExecutionPlanAuthoredSubtaskTests
         List<string> executionOrder = new();
         object executionOrderLock = new();
 
-        void Record(string step)
+        // Each task body is only this call, so it returns the completed task that the body needs.
+        Task Record(string step)
         {
             lock (executionOrderLock)
             {
                 executionOrder.Add(step);
             }
+
+            return Task.CompletedTask;
         }
 
         Operation operation = new RuntimeTestUtilities.InlineOperation(root =>
         {
             root.Children(scope =>
             {
-                scope.Task("Root Body 1").Run(() =>
-                {
-                    Record("root-body-1");
-                    return Task.CompletedTask;
-                })
-                .Then("Child").Run(() =>
-                {
-                    Record("child-body");
-                    return Task.CompletedTask;
-                })
-                .Then("Root Body 2").Run(() =>
-                {
-                    Record("root-body-2");
-                    return Task.CompletedTask;
-                })
+                scope.Task("Root Body 1").Run(() => Record("root-body-1"))
+                .Then("Child").Run(() => Record("child-body"))
+                .Then("Root Body 2").Run(() => Record("root-body-2"))
                 .Then("Nested").Children(nestedScope =>
                 {
-                    nestedScope.Task("Nested Body").Run(() =>
-                    {
-                        Record("nested-body");
-                        return Task.CompletedTask;
-                    });
+                    nestedScope.Task("Nested Body").Run(() => Record("nested-body"));
                 });
             });
         });

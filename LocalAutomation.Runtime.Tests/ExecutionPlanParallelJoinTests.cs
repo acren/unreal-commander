@@ -35,7 +35,7 @@ public sealed class ExecutionPlanParallelJoinTests
         ExecutionTask join = plan.Tasks.Single(task => task.Title == "Join");
 
         // Assert: the join should wait on both visible branch tasks.
-        Assert.Contains(left.Id, plan.GetTaskDependencies(join.Id));
-        Assert.Contains(right.Id, plan.GetTaskDependencies(join.Id));
+        Assert.Contains(left.Id, plan.GetTask(join.Id)!.Dependencies);
+        Assert.Contains(right.Id, plan.GetTask(join.Id)!.Dependencies);
     }
 }

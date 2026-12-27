@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using LocalAutomation.Core;
 using TestUtilities;
@@ -19,7 +17,7 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
     public async Task ParentScopeStaysQueuedWhileChildWaitsForDependencies()
     {
         // Arrange: the branch child depends on a separate body task that is still running.
-        TaskCompletionSource<bool> releaseDependency = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal releaseDependency = new();
         ExecutionTaskId dependencyTaskId = default;
         ExecutionTaskId waitingChildTaskId = default;
 
@@ -27,7 +25,7 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         {
             root.Children(scope =>
             {
-                scope.Task("Dependency").Run(RuntimeTestUtilities.RunUntilReleased(new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously), releaseDependency), out dependencyTaskId);
+                scope.Task("Dependency").Run(RuntimeTestUtilities.RunUntilReleased(started: new Signal(), releaseDependency), out dependencyTaskId);
                 scope.Task("Branch").Children(branchScope =>
                 {
                     branchScope.Task("Waiting Child").After(dependencyTaskId).Run(_ => Task.FromResult(OperationResult.Succeeded()), out waitingChildTaskId);
@@ -36,9 +34,8 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         });
 
         // Act: start the scheduler and wait until the dependency body task has definitely started.
-        (ExecutionPlan plan, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
-        await session.GetTask(dependencyTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(1));
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
+        await session.WaitForStartAsync(dependencyTaskId, seconds: 1);
 
         // Assert: both the untouched waiting child and its untouched parent scope should still read as queued.
         ExecutionTask waitingChild = session.GetTask(waitingChildTaskId);
@@ -47,7 +44,7 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         Assert.Equal(ExecutionTaskState.Queued, parentScope.State);
 
         // Cleanup: release the dependency so the run can complete.
-        releaseDependency.TrySetResult(true);
+        releaseDependency.Set();
         await executeTask;
     }
 
@@ -60,10 +57,10 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
     {
         // Arrange: each branch contains one active child, but branch A holds the shared lock open first.
         ExecutionLock sharedLock = new("parent-pending-lock");
-        TaskCompletionSource<bool> branchAStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseBranchA = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> branchBStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseBranchB = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal branchAStarted = new();
+        Signal releaseBranchA = new();
+        Signal branchBStarted = new();
+        Signal releaseBranchB = new();
         ExecutionTaskId branchBVisibleTaskId = default;
         ExecutionTaskId branchABodyTaskId = default;
         ExecutionTaskId branchBBodyTaskId = default;
@@ -85,10 +82,9 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         });
 
         // Act: start the scheduler and wait until branch A is definitely running with the shared lock.
-        (ExecutionPlan plan, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
-        await branchAStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
-        await session.GetTask(branchABodyTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(1));
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
+        await branchAStarted.WaitAsync(seconds: 1);
+        await session.WaitForStartAsync(branchABodyTaskId, seconds: 1);
 
         // Assert: the real runnable child that declares the shared lock should surface the explicit lock-wait state, and
         // its immediate authored parent branch should bubble up the same blocker because nothing else in that branch can
@@ -103,9 +99,9 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         Assert.Equal(ExecutionTaskState.Running, sharedParentTask.State);
 
         // Cleanup: release both branches in sequence so the run can complete if the scheduler eventually starts branch B.
-        releaseBranchA.TrySetResult(true);
-        await branchBStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
-        releaseBranchB.TrySetResult(true);
+        releaseBranchA.Set();
+        await branchBStarted.WaitAsync(seconds: 1);
+        releaseBranchB.Set();
         await executeTask;
     }
 
@@ -119,10 +115,10 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         /* Arrange a three-level shape where Mixed Child is Running because one grandchild is active, while another
            grandchild is ready but blocked on the shared lock. */
         ExecutionLock sharedLock = new("running-child-lock-frontier");
-        TaskCompletionSource<bool> lockHolderStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseLockHolder = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> runningGrandchildStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseRunningGrandchild = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal lockHolderStarted = new();
+        Signal releaseLockHolder = new();
+        Signal runningGrandchildStarted = new();
+        Signal releaseRunningGrandchild = new();
         ExecutionTaskId lockHolderTaskId = default;
         ExecutionTaskId ancestorScopeTaskId = default;
         ExecutionTaskId mixedChildTaskId = default;
@@ -153,14 +149,13 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         });
 
         // Act: wait until the mixed child is running while its sibling grandchild is blocked on the shared lock.
-        (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
         try
         {
-            await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await session.GetTask(lockHolderTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(5));
-            await runningGrandchildStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await session.GetTask(runningGrandchildTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await lockHolderStarted.WaitAsync(seconds: 5);
+            await session.WaitForStartAsync(lockHolderTaskId, seconds: 5);
+            await runningGrandchildStarted.WaitAsync(seconds: 5);
+            await session.WaitForStartAsync(runningGrandchildTaskId, seconds: 5);
             await RuntimeTestUtilities.WaitForConditionAsync(
                 () => session.GetTask(mixedChildTaskId).State == ExecutionTaskState.Running
                     && session.GetTask(lockWaitGrandchildTaskId).State == ExecutionTaskState.WaitingForExecutionLock,
@@ -173,8 +168,8 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         finally
         {
             // Cleanup: release both gates so the scheduler can drain even when the red assertion fails.
-            releaseLockHolder.TrySetResult(true);
-            releaseRunningGrandchild.TrySetResult(true);
+            releaseLockHolder.Set();
+            releaseRunningGrandchild.Set();
             await executeTask.WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
@@ -190,8 +185,8 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         /* Hold a shared execution lock outside the packaging scope so the middle child becomes the visible lock waiter
            while the final child remains merely queued behind that blocked work. */
         ExecutionLock sharedLock = new("scope-rollup-lock");
-        TaskCompletionSource<bool> lockHolderStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseLockHolder = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal lockHolderStarted = new();
+        Signal releaseLockHolder = new();
         ExecutionTaskId lockHolderTaskId = default;
         ExecutionTaskId packagingScopeTaskId = default;
         ExecutionTaskId stageTaskId = default;
@@ -230,16 +225,15 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         /* Wait until the external lock holder is definitely running, the first child already completed, and the build
            child is visibly blocked on the shared lock. At that point the archive child should still be queued behind the
            blocked build task, and the parent scope should surface the lock wait rather than a generic running state. */
-        (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
         try
         {
-            await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await session.GetTask(lockHolderTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(5));
-            await session.GetTask(stageTaskId).WaitForCompletionAsync().WaitAsync(TimeSpan.FromSeconds(5));
-            await RuntimeTestUtilities.WaitForConditionAsync(
-                () => session.GetTask(buildTaskId).State == ExecutionTaskState.WaitingForExecutionLock,
-                TimeSpan.FromSeconds(5),
+            await lockHolderStarted.WaitAsync(seconds: 5);
+            await session.WaitForStartAsync(lockHolderTaskId, seconds: 5);
+            await session.WaitForCompletionAsync(stageTaskId, seconds: 5);
+            await session.WaitForLockWaitAsync(
+                () => buildTaskId,
+                seconds: 5,
                 "Timed out waiting for the build child to enter explicit lock wait.");
 
             Assert.Equal(ExecutionTaskState.WaitingForExecutionLock, session.GetTask(buildTaskId).State);
@@ -249,7 +243,7 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         finally
         {
             /* Always release the external lock holder so a red assertion does not strand the background scheduler run. */
-            releaseLockHolder.TrySetResult(true);
+            releaseLockHolder.Set();
             await executeTask.WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
@@ -264,10 +258,10 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         /* Hold one shared execution lock and one unrelated dependency outside the parent scope so the parent has no
            running child of its own, but still presents both a lock-wait frontier and a dependency-wait frontier. */
         ExecutionLock sharedLock = new("mixed-wait-scope-rollup-lock");
-        TaskCompletionSource<bool> lockHolderStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseLockHolder = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> blockerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseBlocker = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal lockHolderStarted = new();
+        Signal releaseLockHolder = new();
+        Signal blockerStarted = new();
+        Signal releaseBlocker = new();
         ExecutionTaskId lockHolderTaskId = default;
         ExecutionTaskId blockerTaskId = default;
         ExecutionTaskId parentScopeTaskId = default;
@@ -306,17 +300,16 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         /* Wait until the parent has started and both blockers are active. The lock-wait child should be the highest
            priority reachable frontier inside the parent scope while the dependency child remains queued behind the
            external blocker. */
-        (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
         try
         {
-            await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await blockerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await session.GetTask(lockHolderTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(5));
-            await session.GetTask(completedChildTaskId).WaitForCompletionAsync().WaitAsync(TimeSpan.FromSeconds(5));
-            await RuntimeTestUtilities.WaitForConditionAsync(
-                () => session.GetTask(lockWaitChildTaskId).State == ExecutionTaskState.WaitingForExecutionLock,
-                TimeSpan.FromSeconds(5),
+            await lockHolderStarted.WaitAsync(seconds: 5);
+            await blockerStarted.WaitAsync(seconds: 5);
+            await session.WaitForStartAsync(lockHolderTaskId, seconds: 5);
+            await session.WaitForCompletionAsync(completedChildTaskId, seconds: 5);
+            await session.WaitForLockWaitAsync(
+                () => lockWaitChildTaskId,
+                seconds: 5,
                 "Timed out waiting for the lock-wait child to enter explicit lock wait.");
 
             Assert.Equal(ExecutionTaskState.WaitingForExecutionLock, session.GetTask(lockWaitChildTaskId).State);
@@ -326,8 +319,8 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         finally
         {
             /* Always release both external gates so a red assertion does not strand the background scheduler run. */
-            releaseLockHolder.TrySetResult(true);
-            releaseBlocker.TrySetResult(true);
+            releaseLockHolder.Set();
+            releaseBlocker.Set();
             await executeTask.WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
@@ -342,9 +335,9 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         /* Hold the shared lock in one sibling branch first so the parent task's hidden child operation must initially
            surface WaitingForExecutionLock through the visible parent task before the child can later start running. */
         ExecutionLock sharedLock = new("hidden-child-running-parent-state-lock");
-        TaskCompletionSource<bool> lockHolderStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseLockHolder = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseHiddenChild = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal lockHolderStarted = new();
+        Signal releaseLockHolder = new();
+        Signal releaseHiddenChild = new();
         ExecutionTaskId lockHolderTaskId = default;
         ExecutionTaskId parentVisibleTaskId = default;
         ExecutionTaskId hiddenChildRootTaskId = default;
@@ -366,35 +359,25 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
                             childRoot =>
                             {
                                 hiddenChildRootTaskId = childRoot.Id;
-                                childRoot.WithExecutionLocks(sharedLock).Run(async _ =>
-                                {
-                                    await releaseHiddenChild.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                    return OperationResult.Succeeded();
-                                });
+                                childRoot.WithExecutionLocks(sharedLock)
+                                    .Run(RuntimeTestUtilities.RunUntilReleased(started: new Signal(), releaseHiddenChild));
                             },
                             operationName: "Hidden Child Operation");
 
-                        OperationParameters hiddenChildParameters = hiddenChildOperation.CreateParameters(context.ValidatedOperationParameters.CreateChild());
-                        OperationResult childResult = await context.RunChildOperationAsync(hiddenChildOperation, hiddenChildParameters, hideChildOperationRootInGraph: true);
-                        if (!childResult.Success)
-                        {
-                            throw new InvalidOperationException($"Hidden child operation returned '{childResult.Outcome}'.");
-                        }
+                        await context.RunChildAsync(hiddenChildOperation, hideChildOperationRootInGraph: true);
                     });
             });
         });
 
         /* Start the scheduler, wait until the sibling lock holder is definitely active, then wait until the hidden child
            operation has been inserted and is visibly blocked on the shared execution lock through the parent task. */
-        (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
         try
         {
-            await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await session.GetTask(lockHolderTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await lockHolderStarted.WaitAsync(seconds: 5);
+            await session.WaitForStartAsync(lockHolderTaskId, seconds: 5);
             await RuntimeTestUtilities.WaitForConditionAsync(
-                () => hiddenChildRootTaskId != default
-                    && session.Tasks.Any(task => task.Id == hiddenChildRootTaskId)
+                () => session.HasTask(hiddenChildRootTaskId)
                     && session.GetTask(hiddenChildRootTaskId).State == ExecutionTaskState.WaitingForExecutionLock
                     && session.GetTask(parentVisibleTaskId).State == ExecutionTaskState.WaitingForExecutionLock,
                 TimeSpan.FromSeconds(5),
@@ -403,7 +386,7 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
             /* Once the lock holder releases the shared lock, the hidden child should enter Running. The visible parent is
                still executing its own body while awaiting that child result, so it should return to Running instead of
                remaining stuck in the rolled-up WaitingForExecutionLock state. */
-            releaseLockHolder.TrySetResult(true);
+            releaseLockHolder.Set();
             await RuntimeTestUtilities.WaitForConditionAsync(
                 () => session.GetTask(hiddenChildRootTaskId).State == ExecutionTaskState.Running,
                 TimeSpan.FromSeconds(5),
@@ -414,8 +397,8 @@ public sealed class ExecutionTaskRuntimeStateRollupTests
         finally
         {
             /* Always release every held branch so a red assertion does not strand the background scheduler run. */
-            releaseLockHolder.TrySetResult(true);
-            releaseHiddenChild.TrySetResult(true);
+            releaseLockHolder.Set();
+            releaseHiddenChild.Set();
             await executeTask.WaitAsync(TimeSpan.FromSeconds(5));
         }
     }

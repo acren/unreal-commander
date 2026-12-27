@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using LocalAutomation.Core;
@@ -18,44 +17,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
     [Fact]
     public async Task ReadySiblingBodiesStartInDeclaredOrder()
     {
-        // Arrange: first and second are equally ready, but a shared lock means only one body can actually start first.
-        ExecutionLock sharedLock = new("declared-order-lock");
-        TaskCompletionSource<ExecutionTaskId> firstStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        ExecutionTaskId firstTaskId = default;
-        ExecutionTaskId secondTaskId = default;
-
-        Operation operation = new RuntimeTestUtilities.InlineOperation(root =>
-        {
-            root.Children(ExecutionChildMode.Parallel, scope =>
-            {
-                scope.Task("First").WithExecutionLocks(sharedLock).Run(async context =>
-                {
-                    firstStarted.TrySetResult(context.TaskId);
-                    await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                    return OperationResult.Succeeded();
-                }, out firstTaskId);
-                scope.Task("Second").WithExecutionLocks(sharedLock).Run(async context =>
-                {
-                    firstStarted.TrySetResult(context.TaskId);
-                    await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                    return OperationResult.Succeeded();
-                }, out secondTaskId);
-            });
-        });
-
-        // Act: execute once and capture whichever sibling body actually acquires the shared lock and starts first.
-        (ExecutionPlan plan, _, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
-        ExecutionTaskId winnerTaskId = await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
-        releaseWinner.TrySetResult(true);
-        OperationResult result = await executeTask;
-
-        // Assert: declared-first work should win the shared lock and the overall run still completes successfully.
-        Assert.NotEqual(default, firstTaskId);
-        Assert.NotEqual(default, secondTaskId);
-        Assert.Equal(firstTaskId, winnerTaskId);
-        Assert.Equal(ExecutionTaskOutcome.Completed, result.Outcome);
+        await AssertDeclaredFirstSiblingStartsFirstAsync("declared-order-lock");
     }
 
     /// <summary>
@@ -65,47 +27,51 @@ public sealed class ExecutionPlanSchedulingPriorityTests
     [Fact]
     public async Task ReadySiblingBodiesStayDeterministicAcrossFreshPlans()
     {
-        // Arrange: each run rebuilds the same parallel sibling shape so fresh task ids cannot affect the winner.
+        /* Each run rebuilds the same parallel sibling shape so fresh task ids cannot affect the winner. Every fresh plan
+           build should still prefer the declared-first sibling. */
         for (int runIndex = 0; runIndex < 10; runIndex += 1)
         {
-            ExecutionLock sharedLock = new($"determinism-lock-{runIndex}");
-            TaskCompletionSource<ExecutionTaskId> winnerSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            TaskCompletionSource<bool> releaseWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            ExecutionTaskId firstTaskId = default;
-            ExecutionTaskId secondTaskId = default;
-
-            Operation operation = new RuntimeTestUtilities.InlineOperation(root =>
-            {
-                root.Children(ExecutionChildMode.Parallel, scope =>
-                {
-                    scope.Task("First").WithExecutionLocks(sharedLock).Run(async context =>
-                    {
-                        winnerSource.TrySetResult(context.TaskId);
-                        await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                        return OperationResult.Succeeded();
-                    }, out firstTaskId);
-                    scope.Task("Second").WithExecutionLocks(sharedLock).Run(async context =>
-                    {
-                        winnerSource.TrySetResult(context.TaskId);
-                        await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                        return OperationResult.Succeeded();
-                    }, out secondTaskId);
-                });
-            });
-
-            // Act: rebuild and run the same authored shape repeatedly, recording the sibling body that acquires the shared lock first.
-            (ExecutionPlan plan, _, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-            Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
-            ExecutionTaskId winnerTaskId = await winnerSource.Task.WaitAsync(TimeSpan.FromSeconds(1));
-            releaseWinner.TrySetResult(true);
-            OperationResult result = await executeTask;
-
-            // Assert: every fresh plan build should still prefer the declared-first sibling.
-            Assert.NotEqual(default, firstTaskId);
-            Assert.NotEqual(default, secondTaskId);
-            Assert.Equal(firstTaskId, winnerTaskId);
-            Assert.Equal(ExecutionTaskOutcome.Completed, result.Outcome);
+            await AssertDeclaredFirstSiblingStartsFirstAsync($"determinism-lock-{runIndex}");
         }
+    }
+
+    /// <summary>
+    /// Builds and runs one fresh plan with two sibling bodies that share a lock, and asserts that the declared-first body
+    /// starts first.
+    /// </summary>
+    private static async Task AssertDeclaredFirstSiblingStartsFirstAsync(string lockName)
+    {
+        // Arrange: first and second are equally ready, but a shared lock means only one body can actually start first.
+        ExecutionLock sharedLock = new(lockName);
+        Signal<ExecutionTaskId> firstStarted = new();
+        Signal releaseWinner = new();
+        ExecutionTaskId firstTaskId = default;
+        ExecutionTaskId secondTaskId = default;
+
+        Operation operation = new RuntimeTestUtilities.InlineOperation(root =>
+        {
+            root.Children(ExecutionChildMode.Parallel, scope =>
+            {
+                scope.Task("First")
+                    .WithExecutionLocks(sharedLock)
+                    .Run(RuntimeTestUtilities.ReportIdUntilReleased(firstStarted, releaseWinner), out firstTaskId);
+                scope.Task("Second")
+                    .WithExecutionLocks(sharedLock)
+                    .Run(RuntimeTestUtilities.ReportIdUntilReleased(firstStarted, releaseWinner), out secondTaskId);
+            });
+        });
+
+        // Act: execute once and capture whichever sibling body actually acquires the shared lock and starts first.
+        (_, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
+        ExecutionTaskId winnerTaskId = await firstStarted.WaitAsync(seconds: 1);
+        releaseWinner.Set();
+        OperationResult result = await executeTask;
+
+        // Assert: declared-first work should win the shared lock and the overall run still completes successfully.
+        Assert.NotEqual(default, firstTaskId);
+        Assert.NotEqual(default, secondTaskId);
+        Assert.Equal(firstTaskId, winnerTaskId);
+        Assert.Equal(ExecutionTaskOutcome.Completed, result.Outcome);
     }
 
     /// <summary>
@@ -118,10 +84,10 @@ public sealed class ExecutionPlanSchedulingPriorityTests
         // Arrange: hold the shared lock inside one running branch first, then insert the real contenders only after that
         // lock holder is definitely active so lock release is observed through ordinary scheduler completion flow.
         ExecutionLock sharedLock = new("dependent-priority-lock");
-        TaskCompletionSource<bool> lockHolderStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseLockHolder = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<ExecutionTaskId> contenderWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal lockHolderStarted = new();
+        Signal releaseLockHolder = new();
+        Signal<ExecutionTaskId> contenderWinner = new();
+        Signal releaseWinner = new();
         ExecutionTaskId branchAChildBodyTaskId = default;
         ExecutionTaskId branchBChildBodyTaskId = default;
 
@@ -135,26 +101,19 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                         Operation lockHolderOperation = new ExecutionTestCommon.InlineOperation(
                             lockHolderRoot =>
                             {
-                                lockHolderRoot.WithExecutionLocks(sharedLock).Run(async _ =>
-                                {
-                                    lockHolderStarted.TrySetResult(true);
-                                    await releaseLockHolder.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                });
+                                lockHolderRoot
+                                    .WithExecutionLocks(sharedLock)
+                                    .Run(RuntimeTestUtilities.RunUntilReleased(lockHolderStarted, releaseLockHolder));
                             },
                             operationName: "Lock Holder Child Operation");
 
-                        OperationParameters lockHolderParameters = lockHolderOperation.CreateParameters(context.ValidatedOperationParameters.CreateChild());
-                        OperationResult lockHolderResult = await context.RunChildOperationAsync(lockHolderOperation, lockHolderParameters);
-                        if (!lockHolderResult.Success)
-                        {
-                            throw new InvalidOperationException($"Lock holder child operation returned '{lockHolderResult.Outcome}'.");
-                        }
+                        await context.RunChildAsync(lockHolderOperation);
                     });
 
                 scope.Task("Expand Contenders")
                     .Run(async context =>
                     {
-                        await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        await lockHolderStarted.WaitAsync(seconds: 5);
 
                         /* Insert both same-lock contenders only after the lock holder already owns the shared lock. */
                         Operation contendersOperation = new ExecutionTestCommon.InlineOperation(
@@ -164,58 +123,41 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                                 {
                                     parallel.Task("Branch A")
                                         .WithExecutionLocks(sharedLock)
-                                        .Run(async childContext =>
-                                        {
-                                            contenderWinner.TrySetResult(childContext.TaskId);
-                                            await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                        }, out branchAChildBodyTaskId);
+                                        .Run(RuntimeTestUtilities.ReportIdUntilReleased(contenderWinner, releaseWinner), out branchAChildBodyTaskId);
 
                                     parallel.Task("Branch B")
                                         .WithExecutionLocks(sharedLock)
-                                        .Run(async childContext =>
-                                        {
-                                            contenderWinner.TrySetResult(childContext.TaskId);
-                                            await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                        }, out branchBChildBodyTaskId)
+                                        .Run(RuntimeTestUtilities.ReportIdUntilReleased(contenderWinner, releaseWinner), out branchBChildBodyTaskId)
                                         .Then("Branch B Dependent")
                                         .Run(() => Task.CompletedTask);
                                 });
                             },
                             operationName: "Contenders Child Operation");
 
-                        OperationParameters contendersParameters = contendersOperation.CreateParameters(context.ValidatedOperationParameters.CreateChild());
-                        OperationResult contendersResult = await context.RunChildOperationAsync(contendersOperation, contendersParameters);
-                        if (!contendersResult.Success)
-                        {
-                            throw new InvalidOperationException($"Contenders child operation returned '{contendersResult.Outcome}'.");
-                        }
+                        await context.RunChildAsync(contendersOperation);
                     });
             });
         });
 
         // Act: wait until the lock holder definitely owns the shared lock and both contender bodies have been inserted,
         // then release the lock-holder branch and capture which waiting contender starts first.
-        (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
         ExecutionTaskId winnerTaskId;
         try
         {
-            await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await lockHolderStarted.WaitAsync(seconds: 5);
             await RuntimeTestUtilities.WaitForConditionAsync(
-                () => branchAChildBodyTaskId != default
-                    && branchBChildBodyTaskId != default
-                    && session.Tasks.Any(task => task.Id == branchAChildBodyTaskId)
-                    && session.Tasks.Any(task => task.Id == branchBChildBodyTaskId),
+                () => session.HasTask(branchAChildBodyTaskId) && session.HasTask(branchBChildBodyTaskId),
                 TimeSpan.FromSeconds(5),
                 "Timed out waiting for both lock contenders to reach the shared-lock boundary.");
 
-            releaseLockHolder.TrySetResult(true);
-            winnerTaskId = await contenderWinner.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            releaseLockHolder.Set();
+            winnerTaskId = await contenderWinner.WaitAsync(seconds: 1);
         }
         finally
         {
-            releaseLockHolder.TrySetResult(true);
-            releaseWinner.TrySetResult(true);
+            releaseLockHolder.Set();
+            releaseWinner.Set();
         }
 
         OperationResult result = await executeTask;
@@ -236,11 +178,11 @@ public sealed class ExecutionPlanSchedulingPriorityTests
     {
         // Arrange: keep the shared lock held while a lower-priority contender reaches the lock boundary first.
         ExecutionLock sharedLock = new("reprioritize-lock-release");
-        TaskCompletionSource<bool> lockHolderStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseLockHolder = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> allowHigherPriorityInsertion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<ExecutionTaskId> lockWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal lockHolderStarted = new();
+        Signal releaseLockHolder = new();
+        Signal allowHigherPriorityInsertion = new();
+        Signal<ExecutionTaskId> lockWinner = new();
+        Signal releaseWinner = new();
         ExecutionTaskId lowerPriorityBodyTaskId = default;
         ExecutionTaskId higherPriorityBodyTaskId = default;
 
@@ -250,11 +192,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
             {
                 childRoot.Child("Lower Priority Contender")
                     .WithExecutionLocks(sharedLock)
-                    .Run(async context =>
-                    {
-                        lockWinner.TrySetResult(context.TaskId);
-                        await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                    }, out lowerPriorityBodyTaskId);
+                    .Run(RuntimeTestUtilities.ReportIdUntilReleased(lockWinner, releaseWinner), out lowerPriorityBodyTaskId);
             },
             operationName: "Lower Priority Child Operation");
 
@@ -264,11 +202,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
             {
                 childRoot.Child("Higher Priority Contender")
                     .WithExecutionLocks(sharedLock)
-                    .Run(async context =>
-                    {
-                        lockWinner.TrySetResult(context.TaskId);
-                        await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                    }, out higherPriorityBodyTaskId)
+                    .Run(RuntimeTestUtilities.ReportIdUntilReleased(lockWinner, releaseWinner), out higherPriorityBodyTaskId)
                     .Then("Higher Priority Dependent")
                     .Run(() => Task.CompletedTask);
             },
@@ -286,51 +220,37 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                 scope.Task("Insert Lower Priority Contender")
                     .Run(async context =>
                     {
-                        await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                        OperationParameters parameters = lowerPriorityOperation.CreateParameters(context.ValidatedOperationParameters.CreateChild());
-                        OperationResult result = await context.RunChildOperationAsync(lowerPriorityOperation, parameters);
-                        if (!result.Success)
-                        {
-                            throw new InvalidOperationException($"Lower-priority child operation returned '{result.Outcome}'.");
-                        }
+                        await lockHolderStarted.WaitAsync(seconds: 5);
+                        await context.RunChildAsync(lowerPriorityOperation);
                     });
 
                 scope.Task("Insert Higher Priority Contender")
                     .Run(async context =>
                     {
-                        await allowHigherPriorityInsertion.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                        OperationParameters parameters = higherPriorityOperation.CreateParameters(context.ValidatedOperationParameters.CreateChild());
-                        OperationResult result = await context.RunChildOperationAsync(higherPriorityOperation, parameters);
-                        if (!result.Success)
-                        {
-                            throw new InvalidOperationException($"Higher-priority child operation returned '{result.Outcome}'.");
-                        }
+                        await allowHigherPriorityInsertion.WaitAsync(seconds: 5);
+                        await context.RunChildAsync(higherPriorityOperation);
                     });
             });
         });
 
         // Act: wait until both contenders exist while the original holder still owns the lock, then release the lock.
-        (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
         try
         {
-            await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await RuntimeTestUtilities.WaitForConditionAsync(
-                () => lowerPriorityBodyTaskId != default
-                    && session.Tasks.Any(task => task.Id == lowerPriorityBodyTaskId)
-                    && session.GetTask(lowerPriorityBodyTaskId).State == ExecutionTaskState.WaitingForExecutionLock,
-                TimeSpan.FromSeconds(5),
+            await lockHolderStarted.WaitAsync(seconds: 5);
+            await session.WaitForLockWaitAsync(
+                () => lowerPriorityBodyTaskId,
+                seconds: 5,
                 "Timed out waiting for the lower-priority contender to reach the lock boundary.");
 
-            allowHigherPriorityInsertion.TrySetResult(true);
+            allowHigherPriorityInsertion.Set();
             await RuntimeTestUtilities.WaitForConditionAsync(
-                () => higherPriorityBodyTaskId != default
-                    && session.Tasks.Any(task => task.Id == higherPriorityBodyTaskId),
+                () => session.HasTask(higherPriorityBodyTaskId),
                 TimeSpan.FromSeconds(5),
                 "Timed out waiting for the higher-priority contender to be inserted before lock release.");
 
-            releaseLockHolder.TrySetResult(true);
-            ExecutionTaskId winnerTaskId = await lockWinner.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            releaseLockHolder.Set();
+            ExecutionTaskId winnerTaskId = await lockWinner.WaitAsync(seconds: 1);
 
             // Assert: lock release should choose the later higher-priority contender because it unlocks more downstream work.
             Assert.NotEqual(default, higherPriorityBodyTaskId);
@@ -339,9 +259,9 @@ public sealed class ExecutionPlanSchedulingPriorityTests
         finally
         {
             // Cleanup: open every gate so the scheduler can drain even while this red test is failing on the winner assertion.
-            allowHigherPriorityInsertion.TrySetResult(true);
-            releaseLockHolder.TrySetResult(true);
-            releaseWinner.TrySetResult(true);
+            allowHigherPriorityInsertion.Set();
+            releaseLockHolder.Set();
+            releaseWinner.Set();
             await executeTask.WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
@@ -355,7 +275,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
     {
         /* Keep the winning body task open so the first Running transition captured from the live session reflects the
            scheduler's actual start choice instead of a race between very short async bodies. */
-        TaskCompletionSource<bool> releaseWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal releaseWinner = new();
         ExecutionTaskId shortBranchTaskId = default;
         ExecutionTaskId longBranchTaskId = default;
         ExecutionTaskId firstStartedTaskId = default;
@@ -365,18 +285,10 @@ public sealed class ExecutionPlanSchedulingPriorityTests
             root.Children(ExecutionChildMode.Parallel, scope =>
             {
                 scope.Task("Short Branch")
-                    .Run(async _ =>
-                    {
-                        await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                        return OperationResult.Succeeded();
-                    }, out shortBranchTaskId);
+                    .Run(async _ => await releaseWinner.WaitAsync(seconds: 5), out shortBranchTaskId);
 
                 scope.Task("Long Branch")
-                    .Run(async _ =>
-                    {
-                        await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                        return OperationResult.Succeeded();
-                    }, out longBranchTaskId)
+                    .Run(async _ => await releaseWinner.WaitAsync(seconds: 5), out longBranchTaskId)
                     .Then("Long Branch Follow-up 1")
                     .Run(() => Task.CompletedTask)
                     .Then("Long Branch Follow-up 2")
@@ -400,7 +312,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
         {
             shortBranchTask.StateChanged -= OnTaskStateChanged;
             longBranchTask.StateChanged -= OnTaskStateChanged;
-            releaseWinner.TrySetResult(true);
+            releaseWinner.Set();
         }
 
         OperationResult result = await executeTask;
@@ -434,13 +346,13 @@ public sealed class ExecutionPlanSchedulingPriorityTests
         /* Hold the shared lock inside one running child operation first so both branch bodies can insert their own child
            operations and block on the same lock before the scheduler has to choose one winner. */
         ExecutionLock sharedLock = new("inserted-child-dependent-priority-lock");
-        TaskCompletionSource<bool> lockHolderStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseContenderGates = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> shortChildGateStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> longChildGateStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseLockHolder = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<ExecutionTaskId> contenderWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal lockHolderStarted = new();
+        Signal releaseContenderGates = new();
+        Signal shortChildGateStarted = new();
+        Signal longChildGateStarted = new();
+        Signal releaseLockHolder = new();
+        Signal<ExecutionTaskId> contenderWinner = new();
+        Signal releaseWinner = new();
         ExecutionTaskId shortChildRootTaskId = default;
         ExecutionTaskId shortChildBodyTaskId = default;
         ExecutionTaskId longChildRootTaskId = default;
@@ -456,20 +368,13 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                         Operation lockHolderOperation = new ExecutionTestCommon.InlineOperation(
                             lockHolderRoot =>
                             {
-                                lockHolderRoot.WithExecutionLocks(sharedLock).Run(async _ =>
-                                {
-                                    lockHolderStarted.TrySetResult(true);
-                                    await releaseLockHolder.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                });
+                                lockHolderRoot
+                                    .WithExecutionLocks(sharedLock)
+                                    .Run(RuntimeTestUtilities.RunUntilReleased(lockHolderStarted, releaseLockHolder));
                             },
                             operationName: "Lock Holder Child Operation");
 
-                        OperationParameters lockHolderParameters = lockHolderOperation.CreateParameters(context.ValidatedOperationParameters.CreateChild());
-                        OperationResult lockHolderResult = await context.RunChildOperationAsync(lockHolderOperation, lockHolderParameters);
-                        if (!lockHolderResult.Success)
-                        {
-                            throw new InvalidOperationException($"Lock holder child operation returned '{lockHolderResult.Outcome}'.");
-                        }
+                        await context.RunChildAsync(lockHolderOperation);
                     });
 
                 scope.Task("Parallel Work")
@@ -478,7 +383,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                         parallel.Task("Short Branch")
                             .Run(async context =>
                             {
-                                await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                                await lockHolderStarted.WaitAsync(seconds: 5);
 
                                 /* This branch has no outer follow-up work after its inserted child operation completes. */
                                 Operation shortChildOperation = new ExecutionTestCommon.InlineOperation(
@@ -491,35 +396,22 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                                                scheduler must choose between two simultaneously ready contenders instead of
                                                inheriting whichever child operation happened to finish inserting first. */
                                             ExecutionTaskBuilder shortReadyGate = childScope.Task("Ready Gate");
-                                            shortReadyGate.Run(async _ =>
-                                            {
-                                                shortChildGateStarted.TrySetResult(true);
-                                                await releaseContenderGates.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                            });
+                                            shortReadyGate.Run(RuntimeTestUtilities.RunUntilReleased(shortChildGateStarted, releaseContenderGates));
 
                                             shortReadyGate.Then("Lock Body")
                                                 .WithExecutionLocks(sharedLock)
-                                                .Run(async childContext =>
-                                                {
-                                                    contenderWinner.TrySetResult(childContext.TaskId);
-                                                    await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                                }, out shortChildBodyTaskId);
+                                                .Run(RuntimeTestUtilities.ReportIdUntilReleased(contenderWinner, releaseWinner), out shortChildBodyTaskId);
                                         });
                                     },
                                     operationName: "Short Child Operation");
 
-                                OperationParameters shortChildParameters = shortChildOperation.CreateParameters(context.ValidatedOperationParameters.CreateChild());
-                                OperationResult shortChildResult = await context.RunChildOperationAsync(shortChildOperation, shortChildParameters);
-                                if (!shortChildResult.Success)
-                                {
-                                    throw new InvalidOperationException($"Short child operation returned '{shortChildResult.Outcome}'.");
-                                }
+                                await context.RunChildAsync(shortChildOperation);
                             });
 
                         parallel.Task("Long Branch")
                             .Run(async context =>
                             {
-                                await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                                await lockHolderStarted.WaitAsync(seconds: 5);
 
                                 /* This branch should win because its visible outer task unlocks additional runtime work
                                    after the inserted child operation completes. */
@@ -532,29 +424,16 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                                             /* Mirror the short branch's pre-lock gate so both concrete contenders
                                                become ready from the same explicit release point. */
                                             ExecutionTaskBuilder longReadyGate = childScope.Task("Ready Gate");
-                                            longReadyGate.Run(async _ =>
-                                            {
-                                                longChildGateStarted.TrySetResult(true);
-                                                await releaseContenderGates.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                            });
+                                            longReadyGate.Run(RuntimeTestUtilities.RunUntilReleased(longChildGateStarted, releaseContenderGates));
 
                                             longReadyGate.Then("Lock Body")
                                                 .WithExecutionLocks(sharedLock)
-                                                .Run(async childContext =>
-                                                {
-                                                    contenderWinner.TrySetResult(childContext.TaskId);
-                                                    await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                                }, out longChildBodyTaskId);
+                                                .Run(RuntimeTestUtilities.ReportIdUntilReleased(contenderWinner, releaseWinner), out longChildBodyTaskId);
                                         });
                                     },
                                     operationName: "Long Child Operation");
 
-                                OperationParameters longChildParameters = longChildOperation.CreateParameters(context.ValidatedOperationParameters.CreateChild());
-                                OperationResult longChildResult = await context.RunChildOperationAsync(longChildOperation, longChildParameters);
-                                if (!longChildResult.Success)
-                                {
-                                    throw new InvalidOperationException($"Long child operation returned '{longChildResult.Outcome}'.");
-                                }
+                                await context.RunChildAsync(longChildOperation);
                             })
                             .Then("Long Branch Follow-up")
                             .Run(() => Task.CompletedTask);
@@ -565,30 +444,25 @@ public sealed class ExecutionPlanSchedulingPriorityTests
         /* Wait until the lock holder definitely owns the shared lock and both inserted child operations have reached the
            same explicit pre-lock gate. That isolates the arbitration point to the scheduler's downstream-priority choice
            instead of whichever child operation happened to finish inserting first. */
-        (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
         ExecutionTaskId winnerTaskId;
         try
         {
-            await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await shortChildGateStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await longChildGateStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await lockHolderStarted.WaitAsync(seconds: 5);
+            await shortChildGateStarted.WaitAsync(seconds: 5);
+            await longChildGateStarted.WaitAsync(seconds: 5);
             await RuntimeTestUtilities.WaitForConditionAsync(
-                () => shortChildRootTaskId != default
-                    && longChildRootTaskId != default
-                    && shortChildBodyTaskId != default
-                    && longChildBodyTaskId != default
-                    && session.Tasks.Any(task => task.Id == shortChildRootTaskId)
-                    && session.Tasks.Any(task => task.Id == longChildRootTaskId)
-                    && session.Tasks.Any(task => task.Id == shortChildBodyTaskId)
-                    && session.Tasks.Any(task => task.Id == longChildBodyTaskId),
+                () => session.HasTask(shortChildRootTaskId)
+                    && session.HasTask(longChildRootTaskId)
+                    && session.HasTask(shortChildBodyTaskId)
+                    && session.HasTask(longChildBodyTaskId),
                 TimeSpan.FromSeconds(5),
                 "Timed out waiting for both inserted child operations to reach the shared-lock boundary.");
 
             Assert.NotEqual(default, shortChildBodyTaskId);
             Assert.NotEqual(default, longChildBodyTaskId);
 
-            releaseContenderGates.TrySetResult(true);
+            releaseContenderGates.Set();
             await RuntimeTestUtilities.WaitForConditionAsync(
                 () => session.GetTask(longChildBodyTaskId).State == ExecutionTaskState.WaitingForExecutionLock
                     && session.GetTask(shortChildBodyTaskId).State == ExecutionTaskState.WaitingForExecutionLock,
@@ -602,14 +476,14 @@ public sealed class ExecutionPlanSchedulingPriorityTests
             Assert.Equal(ExecutionTaskState.WaitingForExecutionLock, session.GetTask(shortChildBodyTaskId).State);
             Assert.False(session.GetTask(shortChildBodyTaskId).HasActiveExecution);
 
-            releaseLockHolder.TrySetResult(true);
-            winnerTaskId = await contenderWinner.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            releaseLockHolder.Set();
+            winnerTaskId = await contenderWinner.WaitAsync(seconds: 1);
         }
         finally
         {
-            releaseContenderGates.TrySetResult(true);
-            releaseLockHolder.TrySetResult(true);
-            releaseWinner.TrySetResult(true);
+            releaseContenderGates.Set();
+            releaseLockHolder.Set();
+            releaseWinner.Set();
         }
 
         OperationResult result = await executeTask;
@@ -629,11 +503,11 @@ public sealed class ExecutionPlanSchedulingPriorityTests
            unlocks follow-up work through an intermediate parent scope, while the later build-like contender sits inside
            the comparable parent scope and can be over-valued if only ancestor dependency edges are counted. */
         ExecutionLock sharedLock = new("parent-scope-downstream-priority-lock");
-        TaskCompletionSource<bool> lockHolderStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseLockHolder = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> allowLaterBranch = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<ExecutionTaskId> lockWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal lockHolderStarted = new();
+        Signal releaseLockHolder = new();
+        Signal allowLaterBranch = new();
+        Signal<ExecutionTaskId> lockWinner = new();
+        Signal releaseWinner = new();
         ExecutionTaskId olderPackageTaskId = default;
         ExecutionTaskId laterBuildTaskId = default;
 
@@ -646,7 +520,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                     .Run(RuntimeTestUtilities.RunUntilReleased(lockHolderStarted, releaseLockHolder));
 
                 ExecutionTaskBuilder contenderGate = scope.Task("Open Contenders")
-                    .Run(async _ => await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+                    .Run(async _ => await lockHolderStarted.WaitAsync(seconds: 5));
 
                 scope.Task("Older Branch")
                     .After(contenderGate.Id)
@@ -656,11 +530,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                            install/prebuild chain completes the shared-base parent scope. */
                         ExecutionTaskBuilder olderPackage = branch.Task("Older Package")
                             .WithExecutionLocks(sharedLock)
-                            .Run(async context =>
-                            {
-                                lockWinner.TrySetResult(context.TaskId);
-                                await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                            }, out olderPackageTaskId);
+                            .Run(RuntimeTestUtilities.ReportIdUntilReleased(lockWinner, releaseWinner), out olderPackageTaskId);
 
                         ExecutionTaskBuilder olderSharedBase = branch.Task("Older Shared Base");
                         olderSharedBase.Children(shared =>
@@ -686,7 +556,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                         /* Gate this branch so the older contender is already registered as a waiter before the later
                            contender becomes eligible for the same lock. */
                         ExecutionTaskBuilder delay = branch.Task("Delay Later Branch")
-                            .Run(async _ => await allowLaterBranch.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+                            .Run(async _ => await allowLaterBranch.WaitAsync(seconds: 5));
 
                         ExecutionTaskBuilder laterSharedBase = branch.Task("Later Shared Base")
                             .After(delay.Id);
@@ -698,11 +568,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                             shared.Task("Later Build")
                                 .After(install.Id)
                                 .WithExecutionLocks(sharedLock)
-                                .Run(async context =>
-                                {
-                                    lockWinner.TrySetResult(context.TaskId);
-                                    await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                }, out laterBuildTaskId);
+                                .Run(RuntimeTestUtilities.ReportIdUntilReleased(lockWinner, releaseWinner), out laterBuildTaskId);
                         });
 
                         branch.Task("Later Fanout 1").After(laterSharedBase.Id).Run(() => Task.CompletedTask);
@@ -713,36 +579,31 @@ public sealed class ExecutionPlanSchedulingPriorityTests
         });
 
         // Wait for both contenders to be registered as lock waiters, then release the holder and observe the first winner.
-        (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
         try
         {
-            await RuntimeTestUtilities.WaitForConditionAsync(
-                () => olderPackageTaskId != default
-                    && session.Tasks.Any(task => task.Id == olderPackageTaskId)
-                    && session.GetTask(olderPackageTaskId).State == ExecutionTaskState.WaitingForExecutionLock,
-                TimeSpan.FromSeconds(5),
+            await session.WaitForLockWaitAsync(
+                () => olderPackageTaskId,
+                seconds: 5,
                 "Timed out waiting for the older package-like contender to wait for the shared lock.");
 
-            allowLaterBranch.TrySetResult(true);
-            await RuntimeTestUtilities.WaitForConditionAsync(
-                () => laterBuildTaskId != default
-                    && session.Tasks.Any(task => task.Id == laterBuildTaskId)
-                    && session.GetTask(laterBuildTaskId).State == ExecutionTaskState.WaitingForExecutionLock,
-                TimeSpan.FromSeconds(5),
+            allowLaterBranch.Set();
+            await session.WaitForLockWaitAsync(
+                () => laterBuildTaskId,
+                seconds: 5,
                 "Timed out waiting for the later build-like contender to wait for the shared lock.");
 
-            releaseLockHolder.TrySetResult(true);
-            ExecutionTaskId winnerTaskId = await lockWinner.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            releaseLockHolder.Set();
+            ExecutionTaskId winnerTaskId = await lockWinner.WaitAsync(seconds: 1);
 
             // The older package-like contender should win because it unlocks the parent-scope fanout that follows prebuild.
             Assert.Equal(olderPackageTaskId, winnerTaskId);
         }
         finally
         {
-            allowLaterBranch.TrySetResult(true);
-            releaseLockHolder.TrySetResult(true);
-            releaseWinner.TrySetResult(true);
+            allowLaterBranch.Set();
+            releaseLockHolder.Set();
+            releaseWinner.Set();
             await executeTask.WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
@@ -756,11 +617,11 @@ public sealed class ExecutionPlanSchedulingPriorityTests
     {
         // Hold the shared lock until both contenders are waiting so release chooses only by downstream-priority scoring.
         ExecutionLock sharedLock = new("downstream-subtree-priority-lock");
-        TaskCompletionSource<bool> lockHolderStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseLockHolder = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> allowLaterBranch = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<ExecutionTaskId> lockWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal lockHolderStarted = new();
+        Signal releaseLockHolder = new();
+        Signal allowLaterBranch = new();
+        Signal<ExecutionTaskId> lockWinner = new();
+        Signal releaseWinner = new();
         ExecutionTaskId olderPackageTaskId = default;
         ExecutionTaskId laterBuildTaskId = default;
 
@@ -773,7 +634,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                     .Run(RuntimeTestUtilities.RunUntilReleased(lockHolderStarted, releaseLockHolder));
 
                 ExecutionTaskBuilder contenderGate = scope.Task("Open Contenders")
-                    .Run(async _ => await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+                    .Run(async _ => await lockHolderStarted.WaitAsync(seconds: 5));
 
                 scope.Task("Older Branch")
                     .After(contenderGate.Id)
@@ -781,11 +642,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                     {
                         ExecutionTaskBuilder olderPackage = branch.Task("Older Package")
                             .WithExecutionLocks(sharedLock)
-                            .Run(async context =>
-                            {
-                                lockWinner.TrySetResult(context.TaskId);
-                                await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                            }, out olderPackageTaskId);
+                            .Run(RuntimeTestUtilities.ReportIdUntilReleased(lockWinner, releaseWinner), out olderPackageTaskId);
 
                         ExecutionTaskBuilder downstreamParent = branch.Task("Older Downstream Parent")
                             .After(olderPackage.Id);
@@ -800,16 +657,12 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                     .Children(branch =>
                     {
                         ExecutionTaskBuilder delay = branch.Task("Delay Later Branch")
-                            .Run(async _ => await allowLaterBranch.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+                            .Run(async _ => await allowLaterBranch.WaitAsync(seconds: 5));
 
                         ExecutionTaskBuilder laterBuild = branch.Task("Later Build")
                             .After(delay.Id)
                             .WithExecutionLocks(sharedLock)
-                            .Run(async context =>
-                            {
-                                lockWinner.TrySetResult(context.TaskId);
-                                await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                            }, out laterBuildTaskId);
+                            .Run(RuntimeTestUtilities.ReportIdUntilReleased(lockWinner, releaseWinner), out laterBuildTaskId);
 
                         laterBuild.Then("Later Follow-up 1").Run(() => Task.CompletedTask)
                             .Then("Later Follow-up 2").Run(() => Task.CompletedTask);
@@ -817,34 +670,29 @@ public sealed class ExecutionPlanSchedulingPriorityTests
             });
         });
 
-        (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
         ExecutionTaskId winnerTaskId = default;
         try
         {
-            await RuntimeTestUtilities.WaitForConditionAsync(
-                () => olderPackageTaskId != default
-                    && session.Tasks.Any(task => task.Id == olderPackageTaskId)
-                    && session.GetTask(olderPackageTaskId).State == ExecutionTaskState.WaitingForExecutionLock,
-                TimeSpan.FromSeconds(5),
+            await session.WaitForLockWaitAsync(
+                () => olderPackageTaskId,
+                seconds: 5,
                 "Timed out waiting for the older contender to wait for the shared lock.");
 
-            allowLaterBranch.TrySetResult(true);
-            await RuntimeTestUtilities.WaitForConditionAsync(
-                () => laterBuildTaskId != default
-                    && session.Tasks.Any(task => task.Id == laterBuildTaskId)
-                    && session.GetTask(laterBuildTaskId).State == ExecutionTaskState.WaitingForExecutionLock,
-                TimeSpan.FromSeconds(5),
+            allowLaterBranch.Set();
+            await session.WaitForLockWaitAsync(
+                () => laterBuildTaskId,
+                seconds: 5,
                 "Timed out waiting for the later contender to wait for the shared lock.");
 
-            releaseLockHolder.TrySetResult(true);
-            winnerTaskId = await lockWinner.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            releaseLockHolder.Set();
+            winnerTaskId = await lockWinner.WaitAsync(seconds: 1);
         }
         finally
         {
-            allowLaterBranch.TrySetResult(true);
-            releaseLockHolder.TrySetResult(true);
-            releaseWinner.TrySetResult(true);
+            allowLaterBranch.Set();
+            releaseLockHolder.Set();
+            releaseWinner.Set();
             await executeTask.WaitAsync(TimeSpan.FromSeconds(5));
         }
 
@@ -861,11 +709,11 @@ public sealed class ExecutionPlanSchedulingPriorityTests
     {
         // Hold the shared lock until both contenders are waiting so release has to choose directly between FIFO and downstream priority.
         ExecutionLock sharedLock = new("shared-ancestor-sibling-priority-lock");
-        TaskCompletionSource<bool> lockHolderStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseLockHolder = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> allowLaterBranch = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<ExecutionTaskId> lockWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseWinner = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal lockHolderStarted = new();
+        Signal releaseLockHolder = new();
+        Signal allowLaterBranch = new();
+        Signal<ExecutionTaskId> lockWinner = new();
+        Signal releaseWinner = new();
         ExecutionTaskId earlierSiblingTaskId = default;
         ExecutionTaskId downstreamUnlockingSiblingTaskId = default;
 
@@ -878,7 +726,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                     .Run(RuntimeTestUtilities.RunUntilReleased(lockHolderStarted, releaseLockHolder));
 
                 ExecutionTaskBuilder openSiblingContenders = scope.Task("Open Sibling Contenders")
-                    .Run(async _ => await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+                    .Run(async _ => await lockHolderStarted.WaitAsync(seconds: 5));
 
                 scope.Task("Earlier Branch")
                     .After(openSiblingContenders.Id)
@@ -890,11 +738,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                             // Queue this contender first so a broken tie falls back to FIFO and exposes the shared-ancestor bug.
                             shared.Task("Earlier Sibling Contender")
                                 .WithExecutionLocks(sharedLock)
-                                .Run(async context =>
-                                {
-                                    lockWinner.TrySetResult(context.TaskId);
-                                    await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                }, out earlierSiblingTaskId);
+                                .Run(RuntimeTestUtilities.ReportIdUntilReleased(lockWinner, releaseWinner), out earlierSiblingTaskId);
                         });
 
                         branch.Task("Earlier Fanout")
@@ -907,7 +751,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                     .Children(branch =>
                     {
                         ExecutionTaskBuilder delayLaterBranch = branch.Task("Delay Later Branch")
-                            .Run(async _ => await allowLaterBranch.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+                            .Run(async _ => await allowLaterBranch.WaitAsync(seconds: 5));
 
                         ExecutionTaskBuilder laterDownstreamParent = branch.Task("Later Downstream Parent")
                             .After(delayLaterBranch.Id);
@@ -916,11 +760,7 @@ public sealed class ExecutionPlanSchedulingPriorityTests
                             // This contender completes the later parent scope, which should unlock the later branch fanout.
                             shared.Task("Downstream-Unlocking Sibling Contender")
                                 .WithExecutionLocks(sharedLock)
-                                .Run(async context =>
-                                {
-                                    lockWinner.TrySetResult(context.TaskId);
-                                    await releaseWinner.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                }, out downstreamUnlockingSiblingTaskId);
+                                .Run(RuntimeTestUtilities.ReportIdUntilReleased(lockWinner, releaseWinner), out downstreamUnlockingSiblingTaskId);
                         });
 
                         branch.Task("Later Fanout 1")
@@ -934,35 +774,30 @@ public sealed class ExecutionPlanSchedulingPriorityTests
             });
         });
 
-        (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
         ExecutionTaskId winnerTaskId = default;
         OperationResult result;
         try
         {
-            await RuntimeTestUtilities.WaitForConditionAsync(
-                () => earlierSiblingTaskId != default
-                    && session.Tasks.Any(task => task.Id == earlierSiblingTaskId)
-                    && session.GetTask(earlierSiblingTaskId).State == ExecutionTaskState.WaitingForExecutionLock,
-                TimeSpan.FromSeconds(5),
+            await session.WaitForLockWaitAsync(
+                () => earlierSiblingTaskId,
+                seconds: 5,
                 "Timed out waiting for the earlier sibling contender to wait for the shared lock.");
 
-            allowLaterBranch.TrySetResult(true);
-            await RuntimeTestUtilities.WaitForConditionAsync(
-                () => downstreamUnlockingSiblingTaskId != default
-                    && session.Tasks.Any(task => task.Id == downstreamUnlockingSiblingTaskId)
-                    && session.GetTask(downstreamUnlockingSiblingTaskId).State == ExecutionTaskState.WaitingForExecutionLock,
-                TimeSpan.FromSeconds(5),
+            allowLaterBranch.Set();
+            await session.WaitForLockWaitAsync(
+                () => downstreamUnlockingSiblingTaskId,
+                seconds: 5,
                 "Timed out waiting for the downstream-unlocking sibling contender to wait for the shared lock.");
 
-            releaseLockHolder.TrySetResult(true);
-            winnerTaskId = await lockWinner.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            releaseLockHolder.Set();
+            winnerTaskId = await lockWinner.WaitAsync(seconds: 1);
         }
         finally
         {
-            allowLaterBranch.TrySetResult(true);
-            releaseLockHolder.TrySetResult(true);
-            releaseWinner.TrySetResult(true);
+            allowLaterBranch.Set();
+            releaseLockHolder.Set();
+            releaseWinner.Set();
             result = await executeTask.WaitAsync(TimeSpan.FromSeconds(5));
         }
 

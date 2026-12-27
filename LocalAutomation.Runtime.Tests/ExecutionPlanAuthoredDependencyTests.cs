@@ -89,7 +89,7 @@ public sealed class ExecutionPlanAuthoredDependencyTests
         ExecutionTask buildEditor = plan.Tasks.Single(task => task.Title == "Build Editor");
 
         // Assert: authored siblings should depend on the previous authored task node, not on hidden body-task nodes.
-        Assert.Contains(prepareWorkspace.Id, plan.GetTaskDependencies(stagePlugin.Id));
-        Assert.Contains(stagePlugin.Id, plan.GetTaskDependencies(buildEditor.Id));
+        Assert.Contains(prepareWorkspace.Id, plan.GetTask(stagePlugin.Id)!.Dependencies);
+        Assert.Contains(stagePlugin.Id, plan.GetTask(buildEditor.Id)!.Dependencies);
     }
 }

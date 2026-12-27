@@ -1,5 +1,4 @@
 using System;
-using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,7 +19,7 @@ public sealed class ExecutionPlanInsertedChildSchedulingTests
            live session graph. The only assertion this test cares about is that traversal does not throw while the child
            subtree is being inserted into the live graph. */
         TimeSpan timeout = TimeSpan.FromSeconds(5);
-        TaskCompletionSource<bool> traversalStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal traversalStarted = new();
         TaskCompletionSource<bool> traversalFailed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using CancellationTokenSource stopTraversal = new();
         ExecutionTaskId traversalTargetTaskId = default;
@@ -50,12 +49,7 @@ public sealed class ExecutionPlanInsertedChildSchedulingTests
                         },
                         operationName: "Inserted Child Operation");
 
-                    OperationParameters childParameters = childOperation.CreateParameters(context.ValidatedOperationParameters.CreateChild());
-                    OperationResult childResult = await context.RunChildOperationAsync((Operation)childOperation, childParameters);
-                    if (!childResult.Success)
-                    {
-                        throw new InvalidOperationException($"Inserted child operation returned '{childResult.Outcome}'.");
-                    }
+                    await context.RunChildAsync(childOperation);
                 });
 
                 /* Put the traversal target in a second root branch. A concurrent GetTask/GetTaskDisplayPath walk to this
@@ -78,7 +72,7 @@ public sealed class ExecutionPlanInsertedChildSchedulingTests
         {
             /* Keep traversing the live graph until the child insertion finishes or the test begins cleanup. This worker
                exists only to maintain real concurrent traversal pressure while the child subtree is being merged. */
-            traversalStarted.TrySetResult(true);
+            traversalStarted.Set();
             try
             {
                 while (!stopTraversal.Token.IsCancellationRequested)
@@ -103,7 +97,7 @@ public sealed class ExecutionPlanInsertedChildSchedulingTests
         {
             /* Start traversal first, then begin execution so the child insertion races an already-hot external reader
                without needing any explicit inserter/test handshake inside the operation itself. */
-            await traversalStarted.Task.WaitAsync(timeout);
+            await traversalStarted.WaitAsync(seconds: 5);
             executeTask = scheduler.ExecuteAsync(CancellationToken.None);
 
             /* The runtime should either complete the inserted child operation or surface the traversal exception directly.
@@ -172,10 +166,10 @@ public sealed class ExecutionPlanInsertedChildSchedulingTests
         /* Keep the inserted child operation lock-blocked and hold the second sibling body open so the assertion observes
            the scheduler state while both branches should still be active. */
         ExecutionLock sharedLock = new("sibling-fairness-lock");
-        TaskCompletionSource<bool> releaseLockHolder = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseSecondSibling = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> lockHolderStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> secondSiblingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal releaseLockHolder = new();
+        Signal releaseSecondSibling = new();
+        Signal lockHolderStarted = new();
+        Signal secondSiblingStarted = new();
         ExecutionTaskId secondSiblingVisibleTaskId = default;
         ExecutionTaskId insertedChildRootTaskId = default;
 
@@ -191,20 +185,12 @@ public sealed class ExecutionPlanInsertedChildSchedulingTests
                         var lockHolderOperation = new ExecutionTestCommon.InlineOperation(
                             lockHolderRoot =>
                             {
-                                lockHolderRoot.WithExecutionLocks(sharedLock).Run(async _ =>
-                                {
-                                    lockHolderStarted.TrySetResult(true);
-                                    await releaseLockHolder.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                });
+                                lockHolderRoot.WithExecutionLocks(sharedLock)
+                                    .Run(RuntimeTestUtilities.RunUntilReleased(lockHolderStarted, releaseLockHolder));
                             },
                             operationName: "Lock Holder Child Operation");
 
-                        OperationParameters lockHolderParameters = lockHolderOperation.CreateParameters(context.ValidatedOperationParameters.CreateChild());
-                        OperationResult lockHolderResult = await context.RunChildOperationAsync((Operation)lockHolderOperation, lockHolderParameters);
-                        if (!lockHolderResult.Success)
-                        {
-                            throw new InvalidOperationException($"Lock holder child operation returned '{lockHolderResult.Outcome}'.");
-                        }
+                        await context.RunChildAsync(lockHolderOperation);
                     });
 
                 rootScope.Task("Sequence")
@@ -230,21 +216,11 @@ public sealed class ExecutionPlanInsertedChildSchedulingTests
                                             },
                                             operationName: "Inserted Child Operation");
 
-                                        OperationParameters childParameters = childOperation.CreateParameters(context.ValidatedOperationParameters.CreateChild());
-                                        OperationResult childResult = await context.RunChildOperationAsync((Operation)childOperation, childParameters);
-                                        if (!childResult.Success)
-                                        {
-                                            throw new InvalidOperationException($"Inserted child operation returned '{childResult.Outcome}'.");
-                                        }
+                                        await context.RunChildAsync(childOperation);
                                     });
 
-                                ExecutionTaskBuilder secondSibling = parallel.Task("Second Sibling");
-                                secondSiblingVisibleTaskId = secondSibling.Id;
-                                secondSibling.Run(async _ =>
-                                {
-                                    secondSiblingStarted.TrySetResult(true);
-                                    await releaseSecondSibling.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                });
+                                parallel.Task("Second Sibling", out secondSiblingVisibleTaskId)
+                                    .Run(RuntimeTestUtilities.RunUntilReleased(secondSiblingStarted, releaseSecondSibling));
                             });
                     });
             });
@@ -253,13 +229,12 @@ public sealed class ExecutionPlanInsertedChildSchedulingTests
         /* Start the real scheduler, wait until the lock holder definitely owns the shared lock, then wait until the
            first sibling has inserted its child-operation root. At that point the second sibling is independently ready,
            so leaving it pending demonstrates the scheduler bug. */
-        (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime((Operation)operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
         try
         {
-            await lockHolderStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await lockHolderStarted.WaitAsync(seconds: 5);
             await RuntimeTestUtilities.WaitForConditionAsync(
-                () => insertedChildRootTaskId != default && session.Tasks.Any(task => task.Id == insertedChildRootTaskId),
+                () => session.HasTask(insertedChildRootTaskId),
                 TimeSpan.FromSeconds(5),
                 "Timed out waiting for the expected runtime task shape.");
 
@@ -269,13 +244,13 @@ public sealed class ExecutionPlanInsertedChildSchedulingTests
         finally
         {
             /* Always release both held branches so a failing assertion does not strand the scheduler run. */
-            releaseLockHolder.TrySetResult(true);
-            releaseSecondSibling.TrySetResult(true);
+            releaseLockHolder.Set();
+            releaseSecondSibling.Set();
         }
 
         /* The run should still finish successfully once cleanup releases the held work. */
         OperationResult result = await executeTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(ExecutionTaskOutcome.Completed, result.Outcome);
-        Assert.True(secondSiblingStarted.Task.IsCompleted, "The independently ready sibling never started during execution.");
+        Assert.True(secondSiblingStarted.IsSet, "The independently ready sibling never started during execution.");
     }
 }

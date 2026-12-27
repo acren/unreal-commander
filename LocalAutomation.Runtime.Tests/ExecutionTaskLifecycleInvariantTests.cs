@@ -34,8 +34,8 @@ public sealed class ExecutionTaskLifecycleInvariantTests
 
         /* The task completed successfully, so any later metric read should reuse the recorded finish timestamp instead of
            treating the completed task as still actively timed. */
-        TimeSpan? durationAtCompletion = session.GetTaskDuration(timedTaskId, finishedAt);
-        TimeSpan? durationAfterCompletion = session.GetTaskDuration(timedTaskId, finishedAt + TimeSpan.FromMinutes(10));
+        TimeSpan? durationAtCompletion = session.GetTaskMetrics(timedTaskId, finishedAt).Duration;
+        TimeSpan? durationAfterCompletion = session.GetTaskMetrics(timedTaskId, finishedAt + TimeSpan.FromMinutes(10)).Duration;
 
         Assert.Equal(ExecutionTaskOutcome.Completed, result.Outcome);
         Assert.Equal(ExecutionTaskState.Completed, timedTask.State);
@@ -51,7 +51,7 @@ public sealed class ExecutionTaskLifecycleInvariantTests
     public async Task StartedScopeWithSatisfiedPrerequisiteWaitsForDependencies()
     {
         /* Keep one unrelated task running so the blocked child stays non-terminal after the scope already started. */
-        TaskCompletionSource<bool> releaseBlocker = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal releaseBlocker = new();
         ExecutionTaskId blockerTaskId = default;
         ExecutionTaskId prepareSharedSourceTaskId = default;
         ExecutionTaskId startedScopeTaskId = default;
@@ -66,25 +66,16 @@ public sealed class ExecutionTaskLifecycleInvariantTests
         {
             root.Children(ExecutionChildMode.Parallel, scope =>
             {
-                ExecutionTaskBuilder blocker = scope.Task("Blocker");
-                blockerTaskId = blocker.Id;
-                blocker.Run(async _ =>
-                {
-                    await releaseBlocker.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                    return OperationResult.Succeeded();
-                });
+                scope.Task("Blocker", out blockerTaskId)
+                    .Run(RuntimeTestUtilities.RunUntilReleased(started: new Signal(), releaseBlocker));
 
-                ExecutionTaskBuilder prerequisite = scope.Task("Prerequisite");
-                prepareSharedSourceTaskId = prerequisite.Id;
-                prerequisite.Run(() => Task.CompletedTask);
+                scope.Task("Prerequisite", out prepareSharedSourceTaskId)
+                    .Run(() => Task.CompletedTask);
 
-                ExecutionTaskBuilder startedScope = scope.Task("Started Scope");
-                startedScopeTaskId = startedScope.Id;
-                startedScope.After(prepareSharedSourceTaskId).Children(childScope =>
+                scope.Task("Started Scope", out startedScopeTaskId).After(prepareSharedSourceTaskId).Children(childScope =>
                 {
-                    ExecutionTaskBuilder completedChild = childScope.Task("Completed Child");
-                    completedChildTaskId = completedChild.Id;
-                    completedChild.Run(() => Task.CompletedTask);
+                    childScope.Task("Completed Child", out completedChildTaskId)
+                        .Run(() => Task.CompletedTask);
 
                     childScope.Task("Blocked Child")
                         .After(blockerTaskId)
@@ -95,13 +86,12 @@ public sealed class ExecutionTaskLifecycleInvariantTests
 
         /* Wait until the blocker is running and both prerequisite plus first child have already completed. That leaves
            the started scope non-terminal but momentarily idle, which is exactly the illegal post-start queued case. */
-        (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
         try
         {
-            await session.GetTask(blockerTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(1));
-            await session.GetTask(prepareSharedSourceTaskId).WaitForCompletionAsync().WaitAsync(TimeSpan.FromSeconds(1));
-            await session.GetTask(completedChildTaskId).WaitForCompletionAsync().WaitAsync(TimeSpan.FromSeconds(1));
+            await session.WaitForStartAsync(blockerTaskId, seconds: 1);
+            await session.WaitForCompletionAsync(prepareSharedSourceTaskId, seconds: 1);
+            await session.WaitForCompletionAsync(completedChildTaskId, seconds: 1);
 
             /* The prerequisite is already terminal and the scope already started real descendant work, so the scope is no
                longer merely queued. With no local work still active, the remaining external blocker should surface as
@@ -112,7 +102,7 @@ public sealed class ExecutionTaskLifecycleInvariantTests
         finally
         {
             /* Always release the blocker so a failing assertion does not strand the background scheduler run. */
-            releaseBlocker.TrySetResult(true);
+            releaseBlocker.Set();
         }
 
         /* After cleanup releases the blocker, the run should still finish successfully. */
@@ -128,7 +118,7 @@ public sealed class ExecutionTaskLifecycleInvariantTests
     public async Task StartedParentScopeWaitsForDependenciesAfterChildCompletes()
     {
         /* Keep one unrelated task running so the second child remains blocked after the first child already finished. */
-        TaskCompletionSource<bool> releaseBlocker = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal releaseBlocker = new();
         ExecutionTaskId blockerTaskId = default;
         ExecutionTaskId parentScopeTaskId = default;
         ExecutionTaskId completedChildTaskId = default;
@@ -141,21 +131,13 @@ public sealed class ExecutionTaskLifecycleInvariantTests
         {
             root.Children(ExecutionChildMode.Parallel, scope =>
             {
-                ExecutionTaskBuilder blocker = scope.Task("Blocker");
-                blockerTaskId = blocker.Id;
-                blocker.Run(async _ =>
-                {
-                    await releaseBlocker.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                    return OperationResult.Succeeded();
-                });
+                scope.Task("Blocker", out blockerTaskId)
+                    .Run(RuntimeTestUtilities.RunUntilReleased(started: new Signal(), releaseBlocker));
 
-                ExecutionTaskBuilder parentScope = scope.Task("Parent Scope");
-                parentScopeTaskId = parentScope.Id;
-                parentScope.Children(childScope =>
+                scope.Task("Parent Scope", out parentScopeTaskId).Children(childScope =>
                 {
-                    ExecutionTaskBuilder completedChild = childScope.Task("Completed Child");
-                    completedChildTaskId = completedChild.Id;
-                    completedChild.Run(() => Task.CompletedTask);
+                    childScope.Task("Completed Child", out completedChildTaskId)
+                        .Run(() => Task.CompletedTask);
 
                     childScope.Task("Blocked Child")
                         .After(blockerTaskId)
@@ -166,12 +148,11 @@ public sealed class ExecutionTaskLifecycleInvariantTests
 
         /* Wait until the blocker is running and the first child already completed. That leaves the parent scope started,
            non-terminal, and locally idle because its only remaining child work is blocked on an external dependency. */
-        (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
         try
         {
-            await session.GetTask(blockerTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(1));
-            await session.GetTask(completedChildTaskId).WaitForCompletionAsync().WaitAsync(TimeSpan.FromSeconds(1));
+            await session.WaitForStartAsync(blockerTaskId, seconds: 1);
+            await session.WaitForCompletionAsync(completedChildTaskId, seconds: 1);
 
             /* The parent already has completed child work, so it is no longer merely queued. With no local running work
                left, its current blocker should surface as dependency wait instead of a generic running state. */
@@ -181,7 +162,7 @@ public sealed class ExecutionTaskLifecycleInvariantTests
         finally
         {
             /* Always release the blocker so a failing assertion does not strand the background scheduler run. */
-            releaseBlocker.TrySetResult(true);
+            releaseBlocker.Set();
         }
 
         /* After cleanup releases the blocker, the run should still finish successfully. */
@@ -197,7 +178,7 @@ public sealed class ExecutionTaskLifecycleInvariantTests
     public async Task StartedParentScopeWaitsForDependenciesWhenBlockedChildContainerHasReadyDescendant()
     {
         /* Keep one unrelated task running so the child container remains blocked after the parent has already started. */
-        TaskCompletionSource<bool> releaseBlocker = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal releaseBlocker = new();
         ExecutionTaskId blockerTaskId = default;
         ExecutionTaskId parentScopeTaskId = default;
         ExecutionTaskId completedChildTaskId = default;
@@ -208,21 +189,13 @@ public sealed class ExecutionTaskLifecycleInvariantTests
         {
             root.Children(ExecutionChildMode.Parallel, scope =>
             {
-                ExecutionTaskBuilder blocker = scope.Task("Blocker");
-                blockerTaskId = blocker.Id;
-                blocker.Run(async _ =>
-                {
-                    await releaseBlocker.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                    return OperationResult.Succeeded();
-                });
+                scope.Task("Blocker", out blockerTaskId)
+                    .Run(RuntimeTestUtilities.RunUntilReleased(started: new Signal(), releaseBlocker));
 
-                ExecutionTaskBuilder parentScope = scope.Task("Parent Scope");
-                parentScopeTaskId = parentScope.Id;
-                parentScope.Children(childScope =>
+                scope.Task("Parent Scope", out parentScopeTaskId).Children(childScope =>
                 {
-                    ExecutionTaskBuilder completedChild = childScope.Task("Completed Child");
-                    completedChildTaskId = completedChild.Id;
-                    completedChild.Run(() => Task.CompletedTask);
+                    childScope.Task("Completed Child", out completedChildTaskId)
+                        .Run(() => Task.CompletedTask);
 
                     childScope.Task("Blocked Child Container")
                         .After(blockerTaskId)
@@ -237,19 +210,18 @@ public sealed class ExecutionTaskLifecycleInvariantTests
 
         /* Wait until the blocker is running and the first child already completed. That leaves the parent started with no
            active work, and its only remaining reachable child container is still blocked by the external dependency. */
-        (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
         try
         {
-            await session.GetTask(blockerTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(1));
-            await session.GetTask(completedChildTaskId).WaitForCompletionAsync().WaitAsync(TimeSpan.FromSeconds(1));
+            await session.WaitForStartAsync(blockerTaskId, seconds: 1);
+            await session.WaitForCompletionAsync(completedChildTaskId, seconds: 1);
 
             Assert.Equal(ExecutionTaskState.WaitingForDependencies, session.GetTask(parentScopeTaskId).State);
         }
         finally
         {
             /* Always release the blocker so the background scheduler run can drain after the red-state assertion. */
-            releaseBlocker.TrySetResult(true);
+            releaseBlocker.Set();
         }
 
         OperationResult result = await executeTask.WaitAsync(TimeSpan.FromSeconds(5));
@@ -265,7 +237,7 @@ public sealed class ExecutionTaskLifecycleInvariantTests
     {
         /* Hold one unrelated task open so a disabled child can observe real dependency state changes without any work in
            the disabled subtree becoming runnable. */
-        TaskCompletionSource<bool> releaseBlocker = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal releaseBlocker = new();
         ExecutionTaskId blockerTaskId = default;
         ExecutionTaskId disabledParentTaskId = default;
         ExecutionTaskId immediateChildTaskId = default;
@@ -277,13 +249,8 @@ public sealed class ExecutionTaskLifecycleInvariantTests
         {
             root.Children(ExecutionChildMode.Parallel, scope =>
             {
-                ExecutionTaskBuilder blocker = scope.Task("Blocker");
-                blockerTaskId = blocker.Id;
-                blocker.Run(async _ =>
-                {
-                    await releaseBlocker.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                    return OperationResult.Succeeded();
-                });
+                scope.Task("Blocker", out blockerTaskId)
+                    .Run(RuntimeTestUtilities.RunUntilReleased(started: new Signal(), releaseBlocker));
 
                 scope.Task("Disabled Parent Scope", out disabledParentTaskId)
                     .When(false, "Disabled parent scope.")
@@ -302,42 +269,42 @@ public sealed class ExecutionTaskLifecycleInvariantTests
         /* Build the live runtime before execution starts so the test can assert the terminal disabled contract at
            session initialization time, not only after the scheduler begins observing dependency changes. */
         (ExecutionPlan _, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Assert.Equal(ExecutionTaskState.Completed, session.GetTask(disabledParentTaskId).State);
-        Assert.Equal(ExecutionTaskOutcome.Disabled, session.GetTask(disabledParentTaskId).Outcome);
-        Assert.Equal(ExecutionTaskState.Completed, session.GetTask(immediateChildTaskId).State);
-        Assert.Equal(ExecutionTaskOutcome.Disabled, session.GetTask(immediateChildTaskId).Outcome);
-        Assert.Equal(ExecutionTaskState.Completed, session.GetTask(dependencyChildTaskId).State);
-        Assert.Equal(ExecutionTaskOutcome.Disabled, session.GetTask(dependencyChildTaskId).Outcome);
+        AssertDisabled(session.GetTask(disabledParentTaskId));
+        AssertDisabled(session.GetTask(immediateChildTaskId));
+        AssertDisabled(session.GetTask(dependencyChildTaskId));
 
         /* Start the real scheduler, then wait until the unrelated blocker is actively running. The disabled dependency
            child must remain terminal throughout that external state transition. */
         Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
         try
         {
-            await session.GetTask(blockerTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(1));
+            await session.WaitForStartAsync(blockerTaskId, seconds: 1);
 
-            Assert.Equal(ExecutionTaskState.Completed, session.GetTask(disabledParentTaskId).State);
-            Assert.Equal(ExecutionTaskOutcome.Disabled, session.GetTask(disabledParentTaskId).Outcome);
-            Assert.Equal(ExecutionTaskState.Completed, session.GetTask(immediateChildTaskId).State);
-            Assert.Equal(ExecutionTaskOutcome.Disabled, session.GetTask(immediateChildTaskId).Outcome);
-            Assert.Equal(ExecutionTaskState.Completed, session.GetTask(dependencyChildTaskId).State);
-            Assert.Equal(ExecutionTaskOutcome.Disabled, session.GetTask(dependencyChildTaskId).Outcome);
+            AssertDisabled(session.GetTask(disabledParentTaskId));
+            AssertDisabled(session.GetTask(immediateChildTaskId));
+            AssertDisabled(session.GetTask(dependencyChildTaskId));
         }
         finally
         {
             /* Always release the unrelated blocker so a failing assertion does not strand the background scheduler run. */
-            releaseBlocker.TrySetResult(true);
+            releaseBlocker.Set();
         }
 
         /* Once the blocker completes, the disabled subtree should stay terminal and the overall run should still finish
            successfully without any completed-to-running transition attempt. */
         OperationResult result = await executeTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(ExecutionTaskOutcome.Completed, result.Outcome);
-        Assert.Equal(ExecutionTaskState.Completed, session.GetTask(disabledParentTaskId).State);
-        Assert.Equal(ExecutionTaskOutcome.Disabled, session.GetTask(disabledParentTaskId).Outcome);
-        Assert.Equal(ExecutionTaskState.Completed, session.GetTask(immediateChildTaskId).State);
-        Assert.Equal(ExecutionTaskOutcome.Disabled, session.GetTask(immediateChildTaskId).Outcome);
-        Assert.Equal(ExecutionTaskState.Completed, session.GetTask(dependencyChildTaskId).State);
-        Assert.Equal(ExecutionTaskOutcome.Disabled, session.GetTask(dependencyChildTaskId).Outcome);
+        AssertDisabled(session.GetTask(disabledParentTaskId));
+        AssertDisabled(session.GetTask(immediateChildTaskId));
+        AssertDisabled(session.GetTask(dependencyChildTaskId));
+    }
+
+    /// <summary>
+    /// Asserts that one task is terminal and reports the Disabled outcome.
+    /// </summary>
+    private static void AssertDisabled(ExecutionTask task)
+    {
+        Assert.Equal(ExecutionTaskState.Completed, task.State);
+        Assert.Equal(ExecutionTaskOutcome.Disabled, task.Outcome);
     }
 }

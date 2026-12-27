@@ -20,7 +20,7 @@ public sealed class ExecutionPlanFailureAndCancellationTests
     {
         /* Branch A waits until the test explicitly releases it after both active tasks are confirmed running. That keeps
            the scenario focused on interrupting already-running collateral work instead of startup-time skipping. */
-        TaskCompletionSource<bool> allowBranchAFailure = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal allowBranchAFailure = new();
         ExecutionTaskId branchAActiveTaskId = default;
         ExecutionTaskId branchBActiveTaskId = default;
         ExecutionTaskId branchBQueuedBodyTaskId = default;
@@ -40,7 +40,7 @@ public sealed class ExecutionPlanFailureAndCancellationTests
                        task by identity without rediscovering the hidden body node later. */
                     branchAScope.Task("Active Work").Run(async _ =>
                     {
-                        await allowBranchAFailure.Task.WaitAsync(TimeSpan.FromSeconds(1));
+                        await allowBranchAFailure.WaitAsync(seconds: 1);
                         return OperationResult.Failed();
                     }, out branchAActiveTaskId);
                     branchAScope.Task("Queued Work").Run(() => Task.FromResult(OperationResult.Succeeded()));
@@ -59,13 +59,12 @@ public sealed class ExecutionPlanFailureAndCancellationTests
             });
         });
 
-        /* This scenario needs direct scheduler control so the test can wait for both active tasks to reach Running before
-           allowing Branch A to fail. */
-        (ExecutionPlan plan, ExecutionSession session, ExecutionPlanScheduler scheduler) = RuntimeTestUtilities.CreateRuntime(operation);
-        Task<OperationResult> executeTask = scheduler.ExecuteAsync(CancellationToken.None);
-        await session.GetTask(branchAActiveTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(1));
-        await session.GetTask(branchBActiveTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(1));
-        allowBranchAFailure.TrySetResult(true);
+        /* This scenario needs the live session during the run so the test can wait for both active tasks to reach Running
+           before allowing Branch A to fail. */
+        (ExecutionSession session, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
+        await session.WaitForStartAsync(branchAActiveTaskId, seconds: 1);
+        await session.WaitForStartAsync(branchBActiveTaskId, seconds: 1);
+        allowBranchAFailure.Set();
 
         OperationResult result = await executeTask;
 
@@ -130,8 +129,8 @@ public sealed class ExecutionPlanFailureAndCancellationTests
         /* Wait until both active branches are definitely running before cancelling so the assertions exercise active-work
            cancellation semantics instead of startup-time skipping. */
         Task<OperationResult> executeTask = scheduler.ExecuteAsync(cancellationSource.Token);
-        await session.GetTask(branchAActiveTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(1));
-        await session.GetTask(branchBActiveTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(1));
+        await session.WaitForStartAsync(branchAActiveTaskId, seconds: 1);
+        await session.WaitForStartAsync(branchBActiveTaskId, seconds: 1);
         cancellationSource.Cancel();
 
         OperationResult result = await executeTask;
@@ -177,9 +176,7 @@ public sealed class ExecutionPlanFailureAndCancellationTests
             {
                 scope.Task("Blocker").Run(RuntimeTestUtilities.RunUntilCancelled, out blockerTaskId);
 
-                ExecutionTaskBuilder startedScope = scope.Task("Started Scope");
-                startedScopeTaskId = startedScope.Id;
-                startedScope.Children(childScope =>
+                scope.Task("Started Scope", out startedScopeTaskId).Children(childScope =>
                 {
                     childScope.Task("Completed Child")
                         .Run(() => Task.CompletedTask, out completedChildTaskId);
@@ -199,8 +196,8 @@ public sealed class ExecutionPlanFailureAndCancellationTests
 
         /* Wait until the blocker is active and the first child already completed. That leaves the parent scope started,
            non-terminal, and currently waiting only on the external dependency. */
-        await session.GetTask(blockerTaskId).WaitForStartAsync().WaitAsync(TimeSpan.FromSeconds(1));
-        await session.GetTask(completedChildTaskId).WaitForCompletionAsync().WaitAsync(TimeSpan.FromSeconds(1));
+        await session.WaitForStartAsync(blockerTaskId, seconds: 1);
+        await session.WaitForCompletionAsync(completedChildTaskId, seconds: 1);
         Assert.Equal(ExecutionTaskState.WaitingForDependencies, session.GetTask(startedScopeTaskId).State);
 
         /* User cancellation should complete the session cleanly and mark the started dependency-waiting scope as
@@ -220,8 +217,8 @@ public sealed class ExecutionPlanFailureAndCancellationTests
         /* Keep one branch visibly active while the other branch triggers an exception from the scheduler path itself.
            The current broken behavior marks only the root failed, so this assertion should stay red until fatal-session
            cleanup also terminalizes the collateral branch. */
-        TaskCompletionSource<bool> runningBranchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseRunningBranch = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Signal runningBranchStarted = new();
+        Signal releaseRunningBranch = new();
         ExecutionTaskId runningBranchTaskId = default;
         ExecutionTaskId explodingBranchTaskId = default;
         const string injectedFailureMessage = "Injected scheduler failure.";
@@ -232,12 +229,7 @@ public sealed class ExecutionPlanFailureAndCancellationTests
             {
                 /* This branch stays alive until the test releases it so the session definitely contains collateral active
                    work when the scheduler-path exception occurs. */
-                scope.Task("Running Branch").Run(async _ =>
-                {
-                    runningBranchStarted.TrySetResult(true);
-                    await releaseRunningBranch.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                    return OperationResult.Succeeded();
-                }, out runningBranchTaskId);
+                scope.Task("Running Branch").Run(RuntimeTestUtilities.RunUntilReleased(runningBranchStarted, releaseRunningBranch), out runningBranchTaskId);
 
                 /* This branch itself succeeds, but the test injects a scheduler-path exception exactly when the session
                    publishes its Running transition. That keeps the failure out of the task body and inside session/
@@ -264,7 +256,7 @@ public sealed class ExecutionPlanFailureAndCancellationTests
             /* Wait until the collateral branch is definitely active before asserting on the fatal-session cleanup state.
                Without this gate the scenario could pass vacuously if the scheduler failed before any collateral work
                started. */
-            await runningBranchStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            await runningBranchStarted.WaitAsync(seconds: 1);
 
             InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(async () => await runTask);
             Assert.Equal(injectedFailureMessage, exception.Message);
@@ -278,7 +270,7 @@ public sealed class ExecutionPlanFailureAndCancellationTests
         {
             /* Always release the blocked collateral branch so the red test does not leak a background task after the
                session-level assertion has observed the current broken state. */
-            releaseRunningBranch.TrySetResult(true);
+            releaseRunningBranch.Set();
         }
     }
 }

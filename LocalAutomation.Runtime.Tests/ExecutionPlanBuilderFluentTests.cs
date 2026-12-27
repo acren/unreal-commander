@@ -73,7 +73,7 @@ public sealed class ExecutionPlanBuilderFluentTests
         ExecutionTask stagePlugin = plan.Tasks.Single(task => task.Title == "Stage Plugin");
 
         // Assert: Stage Plugin should depend on the previous authored task node.
-        Assert.Contains(prepareWorkspace.Id, plan.GetTaskDependencies(stagePlugin.Id));
+        Assert.Contains(prepareWorkspace.Id, plan.GetTask(stagePlugin.Id)!.Dependencies);
     }
 
     /// <summary>
@@ -101,7 +101,7 @@ public sealed class ExecutionPlanBuilderFluentTests
         ExecutionTask buildEditor = plan.Tasks.Single(task => task.Title == "Build Editor");
 
         // Assert: each fluent sibling should depend on the previous authored sibling task.
-        Assert.Contains(prepareWorkspace.Id, plan.GetTaskDependencies(stagePlugin.Id));
-        Assert.Contains(stagePlugin.Id, plan.GetTaskDependencies(buildEditor.Id));
+        Assert.Contains(prepareWorkspace.Id, plan.GetTask(stagePlugin.Id)!.Dependencies);
+        Assert.Contains(stagePlugin.Id, plan.GetTask(buildEditor.Id)!.Dependencies);
     }
 }

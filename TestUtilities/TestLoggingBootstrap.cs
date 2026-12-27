@@ -9,42 +9,13 @@ namespace TestUtilities;
 /// </summary>
 public static class TestLoggingBootstrap
 {
-    private static readonly object SyncRoot = new();
-    private static ILoggerFactory? _loggerFactory;
-    private static bool _isInitialized;
-
     /// <summary>
-    /// Gets the shared test logger factory, initializing it on first access.
+    /// Gets the shared test logger factory. The type initializer creates it once so tests can request ordinary MEL
+    /// loggers without mutating or depending on application-layer bootstrap ownership.
     /// </summary>
-    public static ILoggerFactory LoggerFactory
+    public static ILoggerFactory LoggerFactory { get; } = Microsoft.Extensions.Logging.LoggerFactory.Create(builder =>
     {
-        get
-        {
-            EnsureInitialized();
-            return _loggerFactory!;
-        }
-    }
-
-    /// <summary>
-    /// Creates the shared test logger factory once so tests can request ordinary MEL loggers without mutating or
-    /// depending on application-layer bootstrap ownership.
-    /// </summary>
-    private static void EnsureInitialized()
-    {
-        lock (SyncRoot)
-        {
-            if (_isInitialized)
-            {
-                return;
-            }
-
-            _loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder =>
-            {
-                builder.SetMinimumLevel(LogLevel.Debug);
-                builder.AddConsole();
-            });
-
-            _isInitialized = true;
-        }
-    }
+        builder.SetMinimumLevel(LogLevel.Debug);
+        builder.AddConsole();
+    });
 }
