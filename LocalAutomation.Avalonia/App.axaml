@@ -5,7 +5,13 @@
              x:Class="LocalAutomation.Avalonia.App">
     <!-- Centralized graphite tokens let the shell mirror the mockup without scattering hard-coded colors. -->
     <Application.Resources>
+        <!-- The font files have no hinting data. Hinting stretches small letters to full pixels, which makes them taller and
+             heavier than their design. -->
         <FontFamily x:Key="AppUiFont">avares://LocalAutomation.Avalonia/Assets/Fonts#Inter</FontFamily>
+        <!-- Tooltips, menus and dropdown lists do not inherit the font of the window. They take it from this Fluent key. -->
+        <StaticResource x:Key="ContentControlThemeFontFamily" ResourceKey="AppUiFont" />
+        <!-- Fluent reads this size for inputs, menus and lists, so their text matches the 13 px text around them. -->
+        <x:Double x:Key="ControlContentThemeFontSize">13</x:Double>
         <Color x:Key="GraphiteBackgroundColor">#16181B</Color>
         <Color x:Key="GraphitePanelColor">#1B1E22</Color>
         <Color x:Key="GraphiteCardColor">#22262B</Color>
