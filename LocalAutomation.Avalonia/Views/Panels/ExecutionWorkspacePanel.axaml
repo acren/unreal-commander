@@ -52,7 +52,7 @@
             <Grid Grid.Row="1"
                   Margin="0"
                   MinHeight="0"
-                  ColumnDefinitions="1.7*,6,0.9*"
+                  ColumnDefinitions="1.7*,4,0.9*"
                   ColumnSpacing="0">
                 <Border x:Name="GraphHost"
                         Margin="0"
@@ -135,7 +135,7 @@
                                       Click="ClearLog_Click" />
                         </ContextMenu>
                     </Border.ContextMenu>
-                    <controls:LogViewer Margin="12,10,12,12"
+                    <controls:LogViewer Margin="16,14"
                                         Entries="{Binding SelectedRuntimeLogEntries}"
                                         SourceKey="{Binding SelectedRuntimeLogSourceId}"
                                         ContextRequested="LogViewer_ContextRequested" />

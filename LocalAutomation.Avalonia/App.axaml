@@ -26,7 +26,7 @@
         <Color x:Key="GraphiteLineSubtleColor">#252A30</Color>
         <Color x:Key="GraphiteTextColor">#EDF0F3</Color>
         <Color x:Key="GraphiteTextSoftColor">#C2C8CF</Color>
-        <Color x:Key="GraphiteTextMutedColor">#89919A</Color>
+        <Color x:Key="GraphiteTextMutedColor">#949CA5</Color>
         <Color x:Key="GraphiteTextInverseColor">#121417</Color>
         <Color x:Key="GraphiteAccentColor">#AEB9C5</Color>
         <Color x:Key="GraphiteAccentHoverColor">#C8D1DA</Color>
@@ -161,8 +161,14 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Opacity" Value="0" />
         </Style>
+        <!-- The handle is also the visible line between two panes. -->
         <Style Selector="GridSplitter.resize-handle-vertical">
             <Setter Property="Background" Value="{DynamicResource GraphiteLineSubtleBrush}" />
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <!-- The sidebar and the main panel already differ in color, so this handle blends into the panel. -->
+        <Style Selector="GridSplitter.resize-handle-vertical.panel-edge">
+            <Setter Property="Background" Value="{DynamicResource GraphitePanelBrush}" />
         </Style>
         <Style Selector="GridSplitter:pointerover">
             <Setter Property="Opacity" Value="1" />
@@ -364,6 +370,7 @@
         <!-- Sidebar rows are flat buttons, so only the row that the main area shows has a persistent background. -->
         <Style Selector="Button.sidebar-row">
             <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Padding" Value="10,0" />
             <Setter Property="Height" Value="32" />
@@ -378,9 +385,6 @@
         <!-- Fluent sets its button state brushes on the template part, so row states must target the same part. -->
         <Style Selector="Button.sidebar-row:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource GraphiteDropdownHoverBrush}" />
-        </Style>
-        <Style Selector="Button.sidebar-row.active">
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
         </Style>
         <Style Selector="Button.sidebar-row.active /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource GraphiteDropdownSelectedBrush}" />
@@ -412,6 +416,7 @@
         </Style>
         <Style Selector="Button.task-cell">
             <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="Padding" Value="8,0" />
             <Setter Property="Height" Value="26" />
@@ -563,29 +568,15 @@
             <Setter Property="StrokeThickness" Value="3" />
         </Style>
         <!-- Inputs use the same compact mechanical treatment as the mockup. -->
-        <Style Selector="TextBox">
+        <Style Selector="TextBox, ComboBox, NumericUpDown, DatePicker">
             <Setter Property="Background" Value="{DynamicResource GraphiteInputBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineSubtleBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
             <Setter Property="CornerRadius" Value="4" />
         </Style>
+        <!-- The Fluent padding is uneven and puts the text 1 px above the center. -->
         <Style Selector="ComboBox">
-            <Setter Property="Background" Value="{DynamicResource GraphiteInputBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineSubtleBrush}" />
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
-            <Setter Property="CornerRadius" Value="4" />
-        </Style>
-        <Style Selector="NumericUpDown">
-            <Setter Property="Background" Value="{DynamicResource GraphiteInputBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineSubtleBrush}" />
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
-            <Setter Property="CornerRadius" Value="4" />
-        </Style>
-        <Style Selector="DatePicker">
-            <Setter Property="Background" Value="{DynamicResource GraphiteInputBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineSubtleBrush}" />
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
-            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="12,6,0,6" />
         </Style>
         <Style Selector="TextBox:focus">
             <Setter Property="BorderBrush" Value="{DynamicResource GraphiteAccentBrush}" />
@@ -654,7 +645,7 @@
              operation picker still reads like one of our graphite inputs instead of falling back to a washed-out gray. -->
         <Style Selector="ComboBox.operation-picker:disabled /template/ Border#Background">
             <Setter Property="Background" Value="{DynamicResource GraphiteInputBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineSubtleBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineBrush}" />
         </Style>
         <Style Selector="ComboBox.operation-picker:disabled /template/ ContentControl#ContentPresenter">
             <Setter Property="Foreground" Value="{DynamicResource GraphiteTextMutedBrush}" />

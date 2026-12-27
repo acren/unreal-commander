@@ -36,8 +36,7 @@
             <Setter Property="Foreground" Value="{DynamicResource GraphiteTextSoftBrush}" />
         </Style>
         <Style Selector="TextBlock.status-indicator-label.pending, TextBlock.status-indicator-label.planned, TextBlock.status-indicator-label.cancelled, TextBlock.status-indicator-label.skipped">
-            <Setter Property="Foreground" Value="{DynamicResource ExecutionStatusQueuedBrush}" />
-            <Setter Property="Opacity" Value="0.82" />
+            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextMutedBrush}" />
         </Style>
         <Style Selector="TextBlock.status-indicator-label.awaiting-dependency">
             <Setter Property="Foreground" Value="{DynamicResource ExecutionStatusAwaitingDependencyBrush}" />
@@ -48,8 +47,8 @@
             <Setter Property="Opacity" Value="0.92" />
         </Style>
         <Style Selector="TextBlock.status-indicator-label.interrupted, TextBlock.status-indicator-label.disabled">
-            <Setter Property="Foreground" Value="{DynamicResource ExecutionStatusInactiveBrush}" />
-            <Setter Property="Opacity" Value="0.68" />
+            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextMutedBrush}" />
+            <Setter Property="Opacity" Value="0.7" />
         </Style>
         <Style Selector="TextBlock.status-indicator-label.running">
             <Setter Property="Foreground" Value="{DynamicResource ExecutionStatusRunningBrush}" />
@@ -80,9 +79,8 @@
                    Classes="status-indicator-label"
                    Grid.Row="0"
                    Grid.Column="1"
-                    Margin="6,0,0,0"
-                    FontWeight="SemiBold"
-                    VerticalAlignment="Center"
+                   Margin="6,0,0,0"
+                   VerticalAlignment="Center"
                    TextAlignment="Left" />
     </Grid>
 </UserControl>

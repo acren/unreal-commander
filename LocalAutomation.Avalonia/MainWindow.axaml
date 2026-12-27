@@ -20,7 +20,7 @@
 
         <GridSplitter Grid.Column="1"
                       ResizeDirection="Columns"
-                      Classes="resize-handle-vertical" />
+                      Classes="resize-handle-vertical panel-edge" />
 
         <panels:MainContentPanel Grid.Column="2" />
     </Grid>
