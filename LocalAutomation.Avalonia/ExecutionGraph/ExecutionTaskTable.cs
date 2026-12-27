@@ -1,0 +1,185 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using LocalAutomation.Avalonia.ViewModels;
+using RuntimeExecutionTaskId = LocalAutomation.Runtime.ExecutionTaskId;
+
+namespace LocalAutomation.Avalonia.ExecutionGraph;
+
+/// <summary>
+/// Arranges the visible tasks of one plan as an indented tree of rows. Comparable branches that the plan author marked
+/// become columns, so equal steps of different branches share a row.
+/// </summary>
+public sealed class ExecutionTaskTable
+{
+    /// <summary>
+    /// Gets the empty table used before a task snapshot has been loaded.
+    /// </summary>
+    public static ExecutionTaskTable Empty { get; } = new(Array.Empty<ExecutionNodeViewModel>(), Array.Empty<ExecutionTaskTableRow>());
+
+    /// <summary>
+    /// Creates a table from prepared columns and rows.
+    /// </summary>
+    private ExecutionTaskTable(IReadOnlyList<ExecutionNodeViewModel> columns, IReadOnlyList<ExecutionTaskTableRow> rows)
+    {
+        Columns = columns;
+        Rows = rows;
+    }
+
+    /// <summary>
+    /// Gets the branch tasks shown as column headings, or an empty list when the table is a plain tree.
+    /// </summary>
+    public IReadOnlyList<ExecutionNodeViewModel> Columns { get; }
+
+    /// <summary>
+    /// Gets the rows in plan order, with every parent directly above its children.
+    /// </summary>
+    public IReadOnlyList<ExecutionTaskTableRow> Rows { get; }
+
+    /// <summary>
+    /// Gets whether the table compares branches and therefore needs column headings.
+    /// </summary>
+    public bool HasColumns => Columns.Count > 0;
+
+    /// <summary>
+    /// Builds the table for the current graph projection. Cells are the graph's own nodes, so the table and the graph
+    /// share selection and live task state.
+    /// </summary>
+    internal static ExecutionTaskTable Create(ExecutionGraphProjection projection, IReadOnlyDictionary<RuntimeExecutionTaskId, ExecutionNodeViewModel> nodesById)
+    {
+        ArgumentNullException.ThrowIfNull(projection);
+        ArgumentNullException.ThrowIfNull(nodesById);
+
+        /* Two different groups would need two different sets of headings, so only the first group becomes columns. One
+           marked task has nothing to be compared with and stays a row. */
+        List<RuntimeExecutionTaskId> columnIds = projection.VisibleTaskIds
+            .Select(parentId => projection.GetDirectChildIds(parentId)
+                .Where(childId => projection.GetRawTask(childId).IsShownAsColumn)
+                .ToList())
+            .FirstOrDefault(markedChildIds => markedChildIds.Count > 1) ?? new List<RuntimeExecutionTaskId>();
+
+        List<ExecutionTaskTableRow> rows = new();
+        foreach (RuntimeExecutionTaskId rootId in projection.RootTaskIds)
+        {
+            AddTaskRows(rootId, depth: 0);
+        }
+
+        return new ExecutionTaskTable(columnIds.Select(id => nodesById[id]).ToList(), rows);
+
+        // Adds one task that belongs to no column, followed by its children.
+        void AddTaskRows(RuntimeExecutionTaskId taskId, int depth)
+        {
+            ExecutionNodeViewModel node = nodesById[taskId];
+            rows.Add(new ExecutionTaskTableRow(node.Task.Title, depth, new[] { node }));
+            foreach (RuntimeExecutionTaskId childId in projection.GetDirectChildIds(taskId))
+            {
+                if (!columnIds.Contains(childId))
+                {
+                    AddTaskRows(childId, depth + 1);
+                }
+                else if (childId == columnIds[0])
+                {
+                    // The branches are the headings, so their steps take the place of the first branch in the tree.
+                    AddSharedRows(columnIds.Select(id => (RuntimeExecutionTaskId?)id).ToList(), depth + 1);
+                }
+            }
+        }
+
+        // Adds the merged children of the tasks that share one row. A column without that row contributes no children.
+        void AddSharedRows(IReadOnlyList<RuntimeExecutionTaskId?> parentIds, int depth)
+        {
+            List<Dictionary<StepKey, RuntimeExecutionTaskId>> stepsByColumn = parentIds
+                .Select(parentId => parentId is { } id ? GetSteps(id) : new Dictionary<StepKey, RuntimeExecutionTaskId>())
+                .ToList();
+
+            foreach (StepKey step in MergeInOrder(stepsByColumn.Select(steps => steps.Keys)))
+            {
+                List<RuntimeExecutionTaskId?> taskIds = stepsByColumn
+                    .Select(steps => steps.TryGetValue(step, out RuntimeExecutionTaskId id) ? id : (RuntimeExecutionTaskId?)null)
+                    .ToList();
+                rows.Add(new ExecutionTaskTableRow(step.Title, depth, taskIds.Select(id => id is { } taskId ? nodesById[taskId] : null).ToList()));
+                AddSharedRows(taskIds, depth + 1);
+            }
+        }
+
+        // Identifies the children of one task by title, and by order among siblings that have the same title.
+        Dictionary<StepKey, RuntimeExecutionTaskId> GetSteps(RuntimeExecutionTaskId parentId)
+        {
+            Dictionary<string, int> titleCounts = new(StringComparer.Ordinal);
+            Dictionary<StepKey, RuntimeExecutionTaskId> steps = new();
+            foreach (RuntimeExecutionTaskId childId in projection.GetDirectChildIds(parentId))
+            {
+                string title = nodesById[childId].Task.Title;
+                int occurrence = titleCounts.GetValueOrDefault(title);
+                titleCounts[title] = occurrence + 1;
+                steps.Add(new StepKey(title, occurrence), childId);
+            }
+
+            return steps;
+        }
+    }
+
+    /// <summary>
+    /// Merges the step order of all columns. A step that only some columns have is placed after the step that precedes it
+    /// in its own column.
+    /// </summary>
+    private static List<StepKey> MergeInOrder(IEnumerable<IEnumerable<StepKey>> stepsByColumn)
+    {
+        List<StepKey> merged = new();
+        foreach (IEnumerable<StepKey> steps in stepsByColumn)
+        {
+            int nextIndex = 0;
+            foreach (StepKey step in steps)
+            {
+                int existingIndex = merged.IndexOf(step);
+                if (existingIndex < 0)
+                {
+                    merged.Insert(nextIndex, step);
+                    existingIndex = nextIndex;
+                }
+
+                nextIndex = existingIndex + 1;
+            }
+        }
+
+        return merged;
+    }
+
+    /// <summary>
+    /// Identifies one step across columns. Task ids are unique to each branch, so the authored title is the only identity
+    /// that equal steps have in common.
+    /// </summary>
+    private readonly record struct StepKey(string Title, int Occurrence);
+}
+
+/// <summary>
+/// Describes one table row: either one task, or the same step of every column.
+/// </summary>
+public sealed class ExecutionTaskTableRow
+{
+    /// <summary>
+    /// Creates a row from its title, tree depth, and cells.
+    /// </summary>
+    public ExecutionTaskTableRow(string title, int depth, IReadOnlyList<ExecutionNodeViewModel?> cells)
+    {
+        Title = title;
+        Depth = depth;
+        Cells = cells;
+    }
+
+    /// <summary>
+    /// Gets the task title shared by all cells.
+    /// </summary>
+    public string Title { get; }
+
+    /// <summary>
+    /// Gets the number of rows above this one in its ancestor chain.
+    /// </summary>
+    public int Depth { get; }
+
+    /// <summary>
+    /// Gets one cell that spans the full width for a task outside the columns, or one cell per column. A cell is null when
+    /// its column does not have this step.
+    /// </summary>
+    public IReadOnlyList<ExecutionNodeViewModel?> Cells { get; }
+}

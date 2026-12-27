@@ -28,9 +28,21 @@ public abstract class ExecutionNodeBuilderBase<TBuilder>
         return (TBuilder)this;
     }
 
+    /// <summary>
+    /// Marks this node as one of several comparable branches, so a task table can show marked siblings side by side as
+    /// columns. Tables use the first group of two or more marked siblings and show every other task as a row.
+    /// </summary>
+    public TBuilder ShowAsColumn()
+    {
+        SetShownAsColumn();
+        return (TBuilder)this;
+    }
+
     protected abstract void SetDescription(string? description);
 
     protected abstract void SetHiddenInGraph(bool hidden);
+
+    protected abstract void SetShownAsColumn();
 }
 
 /// <summary>
@@ -65,6 +77,11 @@ public sealed class ExecutionTaskBuilder : ExecutionNodeBuilderBase<ExecutionTas
     protected override void SetHiddenInGraph(bool hidden)
     {
         _owner.SetGraphVisibility(_task, hidden);
+    }
+
+    protected override void SetShownAsColumn()
+    {
+        _owner.SetShownAsColumn(_task);
     }
 
     /// <summary>

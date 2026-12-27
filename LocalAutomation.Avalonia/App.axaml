@@ -401,6 +401,47 @@
         <Style Selector="Panel.sidebar-entry:pointerover TextBlock.sidebar-detail">
             <Setter Property="Opacity" Value="0" />
         </Style>
+        <!-- Task table rows use only a bottom line, so a long table stays quiet and the status colors stand out. -->
+        <Style Selector="Border.task-row">
+            <Setter Property="Padding" Value="24,0,12,0" />
+            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineSubtleBrush}" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+        </Style>
+        <Style Selector="Button.task-cell">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Padding" Value="8,0" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.task-cell:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource GraphiteDropdownHoverBrush}" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.task-cell.selected /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource GraphiteDropdownSelectedBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteDropdownSelectedBorderBrush}" />
+        </Style>
+        <Style Selector="Button.metric-filter-pill.task-count">
+            <Setter Property="Padding" Value="6,2" />
+        </Style>
+        <Style Selector="ToggleButton.view-toggle">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineStrongBrush}" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="12,6" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="ToggleButton.view-toggle:checked /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource GraphiteDropdownSelectedBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteDropdownSelectedBorderBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
+        </Style>
         <Style Selector="TabStripItem">
             <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="SemiBold" />

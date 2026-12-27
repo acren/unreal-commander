@@ -1589,7 +1589,8 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                             childParameters.GetOptions<EngineVersionOptions>().EnabledEngines = new[] { engine };
                             return childParameters;
                         },
-                        "Per-engine deployment scope");
+                        "Per-engine deployment scope")
+                        .ShowAsColumn();
                 }
             });
         }

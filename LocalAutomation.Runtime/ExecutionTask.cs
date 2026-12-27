@@ -68,7 +68,8 @@ internal record TaskSpec(
     Func<ExecutionTaskContext, Task<OperationResult>>? ExecuteAsync,
     ExecutionRetryPolicy? RetryPolicy,
     bool IsOperationRoot,
-    bool IsHiddenInGraph);
+    bool IsHiddenInGraph,
+    bool IsShownAsColumn);
 
 /// <summary>
 /// Represents one execution-graph node. Authored plans and live sessions share this type, but runtime sessions own their
@@ -297,6 +298,11 @@ public class ExecutionTask : INotifyPropertyChanged
     /// hidden tasks.
     /// </summary>
     public bool IsHiddenInGraph => _spec.IsHiddenInGraph;
+
+    /// <summary>
+    /// Gets whether this task is a branch that a task table should compare with its marked siblings as columns.
+    /// </summary>
+    public bool IsShownAsColumn => _spec.IsShownAsColumn;
 
     /// <summary>
     /// Returns whether this authored task already owns a directly attached Run(...) body.
@@ -1063,6 +1069,14 @@ public class ExecutionTask : INotifyPropertyChanged
     internal void SetHiddenInGraph(bool isHiddenInGraph)
     {
         _spec = _spec with { IsHiddenInGraph = isHiddenInGraph };
+    }
+
+    /// <summary>
+    /// Marks this authored task as a comparable branch for task tables.
+    /// </summary>
+    internal void SetShownAsColumn()
+    {
+        _spec = _spec with { IsShownAsColumn = true };
     }
 
     /// <summary>

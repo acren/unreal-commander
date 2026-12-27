@@ -106,6 +106,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 {
                     engines
                         .Task($"UE {engine.Version.MajorMinorString}", "Per-engine verification scope")
+                        .ShowAsColumn()
                         .Children(steps => steps
                             .Task("Prepare")
                                 .Describe("Permanently delete the deployed plugin copy if a store copy exists, resolve the installed plugin, and extract the matching example project archive")

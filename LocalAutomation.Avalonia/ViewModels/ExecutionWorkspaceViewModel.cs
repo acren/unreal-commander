@@ -48,6 +48,8 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     private readonly Dictionary<RuntimeWorkspaceTabViewModel, RuntimeExecutionSession> _attachedSessions = new();
     private readonly Dictionary<RuntimeWorkspaceTabViewModel, Action<LogEvent>> _attachedMetricsLogHandlers = new();
     private bool _isPendingLogFlushStartQueued;
+    // Applies to every session and the plan preview, so switching between them keeps the chosen task view.
+    private bool _isGraphViewSelected;
     private RuntimeWorkspaceTabViewModel? _observedWorkspaceTab;
     private RuntimeWorkspaceTabViewModel? _selectedRuntimeTab;
 
@@ -112,6 +114,7 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
                to a different graph owner. Broadly re-raising SelectedGraph during unrelated header/log refreshes causes
                the canvas DataContext to churn and forces a full measured redraw. */
             ExecutionGraphViewModel? previousSelectedGraph = SelectedGraph;
+            ExecutionGraphViewModel? previousSelectedTaskTableSource = SelectedTaskTableSource;
             if (!SetProperty(ref _selectedRuntimeTab, value))
             {
                 activity.SetTag("selection.changed", false);
@@ -167,6 +170,12 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
             else
             {
                 activity.SetTag("selected_graph.changed", false);
+            }
+
+            // Rebuilding the table is also avoidable work, so it follows the same change check as the graph.
+            if (!ReferenceEquals(previousSelectedTaskTableSource, SelectedTaskTableSource))
+            {
+                RaisePropertyChanged(nameof(SelectedTaskTableSource));
             }
 
             RaiseSelectionStateChanged();
@@ -255,9 +264,35 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Gets the graph view model for the currently selected workspace tab when that tab renders a graph pane.
+    /// Gets or sets whether tasks are shown as a dependency graph instead of a table.
     /// </summary>
-    public ExecutionGraphViewModel? SelectedGraph => SelectedRuntimeTab?.ShowsGraph == true ? SelectedRuntimeTab.Graph : null;
+    public bool IsGraphViewSelected
+    {
+        get => _isGraphViewSelected;
+        set
+        {
+            if (SetProperty(ref _isGraphViewSelected, value))
+            {
+                RaisePropertyChanged(nameof(SelectedGraph));
+                RaisePropertyChanged(nameof(SelectedTaskTableSource));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the graph that the canvas renders, or null while the table is shown so the hidden canvas does no layout work.
+    /// </summary>
+    public ExecutionGraphViewModel? SelectedGraph => IsGraphViewSelected ? SelectedTaskSource : null;
+
+    /// <summary>
+    /// Gets the graph whose tasks the table lists, or null while the graph is shown.
+    /// </summary>
+    public ExecutionGraphViewModel? SelectedTaskTableSource => IsGraphViewSelected ? null : SelectedTaskSource;
+
+    /// <summary>
+    /// Gets the tasks of the selected workspace tab when that tab has a task pane.
+    /// </summary>
+    private ExecutionGraphViewModel? SelectedTaskSource => SelectedRuntimeTab?.ShowsGraph == true ? SelectedRuntimeTab.Graph : null;
 
     /// <summary>
     /// Refreshes the permanent plan-preview tab from the latest selected target, operation, and option values.
@@ -308,11 +343,7 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
         /* The selected plan-preview tab has usually just measured the same authored graph. Reuse those widths when the
            execution session tab opens so the first runtime render can skip a redundant full hidden-host measurement pass
            for unchanged nodes. */
-        ExecutionGraphViewModel? selectedGraph = SelectedGraph;
-        if (selectedGraph != null && !ReferenceEquals(selectedGraph, graph))
-        {
-            graph.ImportMeasuredNodeWidthsFrom(selectedGraph, taskSnapshot);
-        }
+        graph.ImportMeasuredNodeWidthsFrom(SelectedTaskSource, taskSnapshot);
 
         graph.SetGraph(taskSnapshot);
 

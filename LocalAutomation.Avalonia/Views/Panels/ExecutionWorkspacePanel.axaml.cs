@@ -20,6 +20,8 @@ public partial class ExecutionWorkspacePanel : UserControl
     private readonly ExecutionGraphNodeContextMenuController _graphNodeContextMenuController;
     // Applies graph-owned viewport framing after successful log task navigation.
     private ExecutionGraphCanvas _executionGraphCanvas = null!;
+    // Reveals the selected task after successful log task navigation while the table is shown.
+    private ExecutionTaskTableView _taskTable = null!;
     private Border? _graphHost;
     private GridSplitter? _graphLogSplitter;
     private Border? _logHost;
@@ -84,10 +86,13 @@ public partial class ExecutionWorkspacePanel : UserControl
             return;
         }
 
-        // The canvas derives framing entirely from its selected node and laid-out viewport state.
-        if (!_executionGraphCanvas.TryFrameSelectedNode())
+        // Each task view reveals the selected task from its own layout state.
+        bool isTaskVisible = ViewModel.IsGraphViewSelected
+            ? _executionGraphCanvas.TryFrameSelectedNode()
+            : _taskTable.TryScrollToSelectedTask();
+        if (!isTaskVisible)
         {
-            ViewModel.SetStatus("Graph viewport is unavailable.");
+            ViewModel.SetStatus("The task view is unavailable.");
         }
     }
 
@@ -230,6 +235,9 @@ public partial class ExecutionWorkspacePanel : UserControl
         _executionGraphCanvas = this.FindControl<ExecutionGraphCanvas>("ExecutionGraphCanvas")
             ?? throw new InvalidOperationException($"{nameof(ExecutionWorkspacePanel)} requires the ExecutionGraphCanvas control.");
         _executionGraphCanvas.SetNodeContextMenuController(_graphNodeContextMenuController);
+        _taskTable = this.FindControl<ExecutionTaskTableView>("TaskTable")
+            ?? throw new InvalidOperationException($"{nameof(ExecutionWorkspacePanel)} requires the TaskTable control.");
+        _taskTable.SetNodeContextMenuController(_graphNodeContextMenuController);
         _graphHost = this.FindControl<Border>("GraphHost");
         _graphLogSplitter = this.FindControl<GridSplitter>("GraphLogSplitter");
         _logHost = this.FindControl<Border>("LogHost")

@@ -14,8 +14,8 @@ using Serilog.Events;
 namespace LocalAutomation.Avalonia.Controls;
 
 /// <summary>
-/// Owns execution-graph node context-menu behavior, including selection, clipboard actions, temp log export, and status
-/// reporting for one workspace graph surface.
+/// Owns execution-task context-menu behavior, including selection, clipboard actions, temp log export, and status
+/// reporting for the graph and table surfaces of one workspace.
 /// </summary>
 internal sealed class ExecutionGraphNodeContextMenuController
 {
@@ -39,9 +39,10 @@ internal sealed class ExecutionGraphNodeContextMenuController
     }
 
     /// <summary>
-    /// Binds the graph-node context menu to one retained node control and uses the supplied selector for node activation.
+    /// Binds the task context menu to one control whose data context is a graph node, and uses the supplied selector for
+    /// node activation.
     /// </summary>
-    public void Bind(ExecutionGraphNodeControlBase control, Action<ExecutionNodeViewModel> selectNode)
+    public void Bind(Control control, Action<ExecutionNodeViewModel> selectNode)
     {
         ArgumentNullException.ThrowIfNull(control);
         ArgumentNullException.ThrowIfNull(selectNode);
@@ -51,9 +52,9 @@ internal sealed class ExecutionGraphNodeContextMenuController
     }
 
     /// <summary>
-    /// Creates the fixed graph-node context menu used by both task cards and group containers.
+    /// Creates the fixed task context menu used by graph nodes and table cells.
     /// </summary>
-    private ContextMenu CreateNodeContextMenu(ExecutionGraphNodeControlBase control, Action<ExecutionNodeViewModel> selectNode)
+    private ContextMenu CreateNodeContextMenu(Control control, Action<ExecutionNodeViewModel> selectNode)
     {
         MenuItem copyNameItem = CreateNodeActionMenuItem("Copy Name", async (_, e) => await HandleCopyNameMenuItemClickAsync(control, selectNode, e));
         MenuItem copyPathItem = CreateNodeActionMenuItem("Copy Path", async (_, e) => await HandleCopyPathMenuItemClickAsync(control, selectNode, e));
@@ -96,7 +97,7 @@ internal sealed class ExecutionGraphNodeContextMenuController
     /// <summary>
     /// Selects the bound node and copies its short task title to the current window clipboard.
     /// </summary>
-    private async Task HandleCopyNameMenuItemClickAsync(ExecutionGraphNodeControlBase control, Action<ExecutionNodeViewModel> selectNode, RoutedEventArgs e)
+    private async Task HandleCopyNameMenuItemClickAsync(Control control, Action<ExecutionNodeViewModel> selectNode, RoutedEventArgs e)
     {
         e.Handled = true;
         ExecutionNodeViewModel node = SelectCurrentNode(control, selectNode);
@@ -111,7 +112,7 @@ internal sealed class ExecutionGraphNodeContextMenuController
     /// <summary>
     /// Selects the bound node and copies its human-readable ancestor path to the current window clipboard.
     /// </summary>
-    private async Task HandleCopyPathMenuItemClickAsync(ExecutionGraphNodeControlBase control, Action<ExecutionNodeViewModel> selectNode, RoutedEventArgs e)
+    private async Task HandleCopyPathMenuItemClickAsync(Control control, Action<ExecutionNodeViewModel> selectNode, RoutedEventArgs e)
     {
         e.Handled = true;
         ExecutionNodeViewModel node = SelectCurrentNode(control, selectNode);
@@ -126,7 +127,7 @@ internal sealed class ExecutionGraphNodeContextMenuController
     /// <summary>
     /// Selects the bound node, exports its scoped runtime log to a temp file, and copies that file path to the clipboard.
     /// </summary>
-    private async Task HandleCopyLogPathMenuItemClickAsync(ExecutionGraphNodeControlBase control, Action<ExecutionNodeViewModel> selectNode, RoutedEventArgs e)
+    private async Task HandleCopyLogPathMenuItemClickAsync(Control control, Action<ExecutionNodeViewModel> selectNode, RoutedEventArgs e)
     {
         e.Handled = true;
         ExecutionNodeViewModel node = SelectCurrentNode(control, selectNode);
@@ -151,7 +152,7 @@ internal sealed class ExecutionGraphNodeContextMenuController
     /// <summary>
     /// Selects the node currently bound to a retained control and returns that same node for follow-up action logic.
     /// </summary>
-    private static ExecutionNodeViewModel SelectCurrentNode(ExecutionGraphNodeControlBase control, Action<ExecutionNodeViewModel> selectNode)
+    private static ExecutionNodeViewModel SelectCurrentNode(Control control, Action<ExecutionNodeViewModel> selectNode)
     {
         ExecutionNodeViewModel node = GetRequiredCurrentNode(control);
         selectNode(node);
@@ -161,7 +162,7 @@ internal sealed class ExecutionGraphNodeContextMenuController
     /// <summary>
     /// Returns the node currently bound to a retained control, or null while the control is temporarily unbound.
     /// </summary>
-    private static ExecutionNodeViewModel? TryGetCurrentNode(ExecutionGraphNodeControlBase control)
+    private static ExecutionNodeViewModel? TryGetCurrentNode(Control control)
     {
         return control.DataContext as ExecutionNodeViewModel;
     }
@@ -169,7 +170,7 @@ internal sealed class ExecutionGraphNodeContextMenuController
     /// <summary>
     /// Returns the node currently bound to a retained control and fails visibly when interaction reaches an unbound node.
     /// </summary>
-    private static ExecutionNodeViewModel GetRequiredCurrentNode(ExecutionGraphNodeControlBase control)
+    private static ExecutionNodeViewModel GetRequiredCurrentNode(Control control)
     {
         return TryGetCurrentNode(control)
             ?? throw new InvalidOperationException($"{control.GetType().Name} requires an {nameof(ExecutionNodeViewModel)} data context before graph-node actions can run.");

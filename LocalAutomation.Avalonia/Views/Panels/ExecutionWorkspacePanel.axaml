@@ -32,6 +32,9 @@
                                 VerticalAlignment="Center"
                                 IsVisible="{Binding ShowSelectedRuntimeMetrics}">
                         <controls:ExecutionMetricsStrip Metrics="{Binding SelectedRuntimeMetrics}" />
+                        <ToggleButton Classes="view-toggle"
+                                      Content="Show graph"
+                                      IsChecked="{Binding IsGraphViewSelected}" />
                         <Button Classes="danger"
                                 Content="Terminate"
                                 Click="Terminate_Click"
@@ -54,9 +57,19 @@
                         Background="{DynamicResource GraphiteTerminalBrush}"
                         BorderBrush="{DynamicResource GraphiteLineBrush}"
                         BorderThickness="0">
-                    <controls:ExecutionGraphCanvas x:Name="ExecutionGraphCanvas"
-                                                   Margin="12,10,12,12"
-                                                   DataContext="{Binding SelectedGraph}" />
+                    <!-- Each task view has its own wrapper, because the views replace the data context that visibility
+                         needs. -->
+                    <Panel>
+                        <Panel IsVisible="{Binding IsGraphViewSelected}">
+                            <controls:ExecutionGraphCanvas x:Name="ExecutionGraphCanvas"
+                                                           Margin="12,10,12,12"
+                                                           DataContext="{Binding SelectedGraph}" />
+                        </Panel>
+                        <Panel IsVisible="{Binding !IsGraphViewSelected}">
+                            <controls:ExecutionTaskTableView x:Name="TaskTable"
+                                                             DataContext="{Binding SelectedTaskTableSource}" />
+                        </Panel>
+                    </Panel>
                 </Border>
 
                 <!-- Keep the workspace divider in the view layer so users can resize the shared graph and log hosts

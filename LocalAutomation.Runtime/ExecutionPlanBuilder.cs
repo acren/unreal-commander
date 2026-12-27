@@ -128,6 +128,14 @@ public sealed class ExecutionPlanBuilder
     }
 
     /// <summary>
+    /// Marks one authored task as a comparable branch for task tables.
+    /// </summary>
+    internal void SetShownAsColumn(ExecutionTask task)
+    {
+        task.SetShownAsColumn();
+    }
+
+    /// <summary>
     /// Declares one sequential child task beneath the provided parent and immediately advances that parent's completion
     /// frontier to the newly authored child.
     /// </summary>
@@ -410,7 +418,8 @@ public sealed class ExecutionPlanBuilder
             ExecuteAsync: null,
             RetryPolicy: null,
             IsOperationRoot: parentId == null,
-            IsHiddenInGraph: false);
+            IsHiddenInGraph: false,
+            IsShownAsColumn: false);
         return new ExecutionTask(spec);
     }
 

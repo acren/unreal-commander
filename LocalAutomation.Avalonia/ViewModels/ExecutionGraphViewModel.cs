@@ -25,6 +25,8 @@ public sealed class ExecutionGraphViewModel : ViewModelBase
     private IReadOnlyList<RuntimeExecutionTask>? _sourceTasks;
     private ExecutionGraphProjection _projection = ExecutionGraphProjection.Empty;
     private ExecutionGraphLayoutResult _layoutResult = ExecutionGraphLayoutResult.Empty;
+    // Presents the same nodes as an indented table, so it is replaced whenever the nodes are rebuilt.
+    private ExecutionTaskTable _taskTable = ExecutionTaskTable.Empty;
     private ExecutionNodeViewModel? _selectedNode;
     private double _canvasWidth = ExecutionGraphLayoutSettings.NodeMinWidth;
     private double _canvasHeight = ExecutionGraphLayoutSettings.NodeHeight;
@@ -61,6 +63,15 @@ public sealed class ExecutionGraphViewModel : ViewModelBase
     /// Gets the rendered graph-edge collection.
     /// </summary>
     public ObservableCollection<ExecutionEdgeViewModel> Edges => _edges;
+
+    /// <summary>
+    /// Gets the current nodes arranged as an indented task table.
+    /// </summary>
+    public ExecutionTaskTable TaskTable
+    {
+        get => _taskTable;
+        private set => SetProperty(ref _taskTable, value);
+    }
 
     /// <summary>
     /// Gets the current structural layering snapshot used by the canvas to interleave groups and whole edges.
@@ -309,6 +320,7 @@ public sealed class ExecutionGraphViewModel : ViewModelBase
         RebuildVisibleEdges();
 
         UpdateCanvasSize();
+        TaskTable = ExecutionTaskTable.Create(_projection, _nodesById);
     }
 
     /// <summary>

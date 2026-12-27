@@ -1,0 +1,127 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:LocalAutomation.Avalonia.Controls"
+             xmlns:conv="clr-namespace:LocalAutomation.Avalonia.Converters"
+             xmlns:graph="clr-namespace:LocalAutomation.Avalonia.ExecutionGraph"
+             xmlns:vm="clr-namespace:LocalAutomation.Avalonia.ViewModels"
+             x:Class="LocalAutomation.Avalonia.Controls.ExecutionTaskTableView"
+             x:DataType="vm:ExecutionGraphViewModel">
+    <UserControl.Resources>
+        <conv:DurationTextConverter x:Key="DurationTextConverter" />
+        <conv:DepthToIndentConverter x:Key="DepthToIndentConverter" />
+        <conv:TaskStatusNeedsLabelConverter x:Key="TaskStatusNeedsLabelConverter" />
+
+        <!-- Every table action runs on press. A run that inserts tasks rebuilds the rows, so a control can disappear before
+             the pointer is released and a click on release would be lost.
+
+             One task state. The heading of a column and the cells below it use the same template, so both select the task
+             and filter its log in the same way. -->
+        <DataTemplate x:Key="TaskCellTemplate" x:DataType="vm:ExecutionNodeViewModel">
+            <Panel>
+                <Button Classes="task-cell"
+                        Classes.selected="{Binding IsSelected}"
+                        ToolTip.Tip="{Binding Task.DisplayStatus}"
+                        ClickMode="Press"
+                        Loaded="Cell_Loaded"
+                        Click="Cell_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <controls:StatusIndicator Status="{Binding Task.DisplayStatus}"
+                                                  ShowLabel="{Binding Task.DisplayStatus, Converter={StaticResource TaskStatusNeedsLabelConverter}}"
+                                                  DotSize="6"
+                                                  LabelFontSize="12"
+                                                  VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding Task.Metrics.Duration, Converter={StaticResource DurationTextConverter}}"
+                                   IsVisible="{Binding Task.Metrics.Duration, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                   FontSize="12"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <!-- The counts sit beside the cell button because each one is a button of its own. They show only the
+                     number, so they fit beside the time in a narrow column. -->
+                <StackPanel Orientation="Horizontal"
+                            Spacing="4"
+                            Margin="0,0,4,0"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Center">
+                    <Button Classes="metric-filter-pill warning-accent task-count"
+                            IsVisible="{Binding Task.Metrics.WarningCount}"
+                            ToolTip.Tip="{Binding Task.Metrics.WarningCount, StringFormat='Warnings: {0}'}"
+                            ClickMode="Press"
+                            Click="WarningCount_Click">
+                        <TextBlock Classes="metric-pill-text warning-accent"
+                                   Text="{Binding Task.Metrics.WarningCount}" />
+                    </Button>
+                    <Button Classes="metric-filter-pill error-accent task-count"
+                            IsVisible="{Binding Task.Metrics.ErrorCount}"
+                            ToolTip.Tip="{Binding Task.Metrics.ErrorCount, StringFormat='Errors: {0}'}"
+                            ClickMode="Press"
+                            Click="ErrorCount_Click">
+                        <TextBlock Classes="metric-pill-text error-accent"
+                                   Text="{Binding Task.Metrics.ErrorCount}" />
+                    </Button>
+                </StackPanel>
+            </Panel>
+        </DataTemplate>
+
+        <!-- Equal cell widths keep the headings and all rows aligned without shared size measurement. -->
+        <ItemsPanelTemplate x:Key="CellsPanel">
+            <UniformGrid Rows="1" />
+        </ItemsPanelTemplate>
+    </UserControl.Resources>
+
+    <Grid RowDefinitions="Auto,*">
+        <!-- The headings are outside the scroll area, so they stay visible while the rows scroll. -->
+        <Border Classes="task-row"
+                Background="{DynamicResource GraphitePanelBrush}"
+                IsVisible="{Binding TaskTable.HasColumns}">
+            <Grid ColumnDefinitions="2*,3*">
+                <TextBlock Text="Task" Classes="panel-title" VerticalAlignment="Center" />
+                <ItemsControl Grid.Column="1"
+                              ItemsSource="{Binding TaskTable.Columns}"
+                              ItemsPanel="{StaticResource CellsPanel}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ExecutionNodeViewModel">
+                            <StackPanel Margin="0,8,0,4">
+                                <TextBlock Text="{Binding Task.Title}"
+                                           Classes="panel-title"
+                                           Margin="8,0"
+                                           TextTrimming="CharacterEllipsis" />
+                                <ContentControl Content="{Binding}"
+                                                HorizontalContentAlignment="Stretch"
+                                                ContentTemplate="{StaticResource TaskCellTemplate}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Grid>
+        </Border>
+
+        <ScrollViewer Grid.Row="1"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding TaskTable.Rows}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="graph:ExecutionTaskTableRow">
+                        <Border Classes="task-row">
+                            <Grid ColumnDefinitions="2*,3*" MinHeight="30">
+                                <!-- A transparent background makes the full title area clickable, not only the text. -->
+                                <Border Background="Transparent" PointerPressed="RowTitle_PointerPressed">
+                                    <TextBlock Text="{Binding Title}"
+                                               Classes="soft"
+                                               Margin="{Binding Depth, Converter={StaticResource DepthToIndentConverter}}"
+                                               VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis"
+                                               ToolTip.Tip="{Binding Title}" />
+                                </Border>
+                                <ItemsControl Grid.Column="1"
+                                              ItemsSource="{Binding Cells}"
+                                              ItemsPanel="{StaticResource CellsPanel}"
+                                              ItemTemplate="{StaticResource TaskCellTemplate}" />
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+    </Grid>
+</UserControl>
