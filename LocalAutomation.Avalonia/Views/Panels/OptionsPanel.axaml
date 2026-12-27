@@ -5,12 +5,12 @@
              x:Class="LocalAutomation.Avalonia.Views.Panels.OptionsPanel"
              x:DataType="vm:MainWindowViewModel">
     <!-- This panel isolates the generic responsive option-card layout. The page around it owns scrolling. -->
-    <Border Padding="24,16">
+    <Border Padding="24">
         <controls:ResponsiveMeasuredColumns ItemsSource="{Binding EnabledOptionSets}"
-                                            MinimumItemWidth="340"
+                                            MinimumItemWidth="300"
                                             MaxColumns="3"
-                                            ColumnSpacing="10"
-                                            RowSpacing="10"
+                                            ColumnSpacing="40"
+                                            RowSpacing="32"
                                             ViewportHorizontalPadding="0">
             <controls:ResponsiveMeasuredColumns.ItemTemplate>
                 <DataTemplate x:DataType="vm:OptionSetViewModel">

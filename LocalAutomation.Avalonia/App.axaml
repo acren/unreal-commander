@@ -108,18 +108,12 @@
             <Setter Property="FontSize" Value="13" />
         </Style>
 
-        <!-- Shared slab styles keep panels and cards visually consistent across the shell. -->
+        <!-- Shared slab styles keep panels visually consistent across the shell. -->
         <Style Selector="Border.panel">
             <Setter Property="Background" Value="{DynamicResource GraphitePanelBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="6" />
-        </Style>
-        <Style Selector="Border.card">
-            <Setter Property="Background" Value="{DynamicResource GraphiteCardBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineBrush}" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="4" />
         </Style>
         <Style Selector="Border.inset">
             <Setter Property="Background" Value="{DynamicResource GraphiteInputBrush}" />
@@ -187,9 +181,7 @@
 
         <!-- Typography styles recreate the uppercase graphite chrome from the reference. -->
         <Style Selector="TextBlock.section-title">
-            <Setter Property="FontSize" Value="11" />
-            <Setter Property="FontWeight" Value="Bold" />
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextSoftBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
         <Style Selector="TextBlock.panel-title">
             <Setter Property="FontSize" Value="11" />
@@ -706,15 +698,13 @@
         </Style>
         <Style Selector="pgc|PropertyGrid TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource GraphiteTextSoftBrush}" />
-            <Setter Property="FontSize" Value="12" />
+            <!-- The name column has a fixed width. Long names of switches must run past it into the free space before the
+                 checkbox instead of being cut off. -->
+            <Setter Property="ClipToBounds" Value="False" />
         </Style>
         <Style Selector="pgc|PropertyGrid Button">
             <Setter Property="Padding" Value="8,4" />
             <Setter Property="FontSize" Value="11" />
-        </Style>
-        <Style Selector="pgc|PropertyGrid CheckBox">
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextSoftBrush}" />
-            <Setter Property="Background" Value="Transparent" />
         </Style>
         <Style Selector="pgc|PropertyGrid ToggleButton">
             <Setter Property="Background" Value="{DynamicResource GraphiteInputBrush}" />
@@ -743,14 +733,12 @@
             <Setter Property="BorderThickness" Value="0" />
         </Style>
         <Style Selector="pgc|PropertyGrid TextBox, pgc|PropertyGrid ComboBox, pgc|PropertyGrid NumericUpDown, pgc|PropertyGrid DatePicker">
-            <Setter Property="Background" Value="{DynamicResource GraphiteInputBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineSubtleBrush}" />
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
-            <Setter Property="CornerRadius" Value="4" />
-            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="Padding" Value="8,4" />
         </Style>
-        <Style Selector="pgc|PropertyGrid TextBox:focus, pgc|PropertyGrid ComboBox:focus, pgc|PropertyGrid NumericUpDown:focus, pgc|PropertyGrid DatePicker:focus">
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteAccentBrush}" />
+        <!-- The spin buttons make this field higher than its text. -->
+        <Style Selector="pgc|PropertyGrid NumericUpDown">
+            <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
         <Style Selector="pgc|ButtonEdit, pgc|ListEdit, pgc|CheckedListEdit, pgc|CheckedMask">
             <Setter Property="Background" Value="{DynamicResource GraphiteInputBrush}" />
