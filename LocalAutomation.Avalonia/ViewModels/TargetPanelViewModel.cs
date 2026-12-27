@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging;
 namespace LocalAutomation.Avalonia.ViewModels;
 
 /// <summary>
-/// Owns target-picker state, target-scoped actions, and target management interactions for the target panel.
+/// Owns the target list, the selected target, target-scoped actions, and target management interactions.
 /// </summary>
 public sealed class TargetPanelViewModel : ViewModelBase
 {
@@ -18,9 +18,7 @@ public sealed class TargetPanelViewModel : ViewModelBase
     private readonly Action<TargetListItemViewModel?, TargetListItemViewModel?> _handleSelectedTargetChanged;
     private readonly Action _handleTargetsChanged;
     private readonly Action<string> _setStatus;
-    private readonly TargetPickerItemViewModel _addTargetPickerItem = TargetPickerItemViewModel.CreateAddAction();
     private string _newTargetPath = string.Empty;
-    private TargetPickerItemViewModel? _selectedTargetPickerItem;
     private TargetListItemViewModel? _selectedTarget;
 
     /// <summary>
@@ -38,18 +36,12 @@ public sealed class TargetPanelViewModel : ViewModelBase
         _setStatus = setStatus ?? throw new ArgumentNullException(nameof(setStatus));
         _handleSelectedTargetChanged = handleSelectedTargetChanged ?? throw new ArgumentNullException(nameof(handleSelectedTargetChanged));
         _handleTargetsChanged = handleTargetsChanged ?? throw new ArgumentNullException(nameof(handleTargetsChanged));
-        TargetPickerItems.Add(_addTargetPickerItem);
     }
 
     /// <summary>
     /// Gets the real targets shown by the shell.
     /// </summary>
     public ObservableCollection<TargetListItemViewModel> Targets { get; } = new();
-
-    /// <summary>
-    /// Gets the target-picker rows, including the synthetic add-target action shown at the bottom of the dropdown.
-    /// </summary>
-    public ObservableCollection<TargetPickerItemViewModel> TargetPickerItems { get; } = new();
 
     /// <summary>
     /// Gets the target actions currently available for the selected target.
@@ -69,34 +61,6 @@ public sealed class TargetPanelViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Gets or sets the picker row currently shown by the target dropdown.
-    /// </summary>
-    public TargetPickerItemViewModel? SelectedTargetPickerItem
-    {
-        get => _selectedTargetPickerItem;
-        set
-        {
-            // The synthetic add-target row is handled by the view, so keep the last real target selected in the view
-            // model while still allowing the popup to surface the action entry.
-            if (value?.IsAddAction == true)
-            {
-                RaisePropertyChanged();
-                return;
-            }
-
-            if (SetProperty(ref _selectedTargetPickerItem, value) && !ReferenceEquals(SelectedTarget, value?.TargetItem))
-            {
-                SelectedTarget = value?.TargetItem;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Gets the inline helper text shown before the user has selected or added a target.
-    /// </summary>
-    public string TargetPickerPlaceholderText => "Select or add a target...";
-
-    /// <summary>
     /// Gets or sets the currently selected target row.
     /// </summary>
     public TargetListItemViewModel? SelectedTarget
@@ -110,7 +74,6 @@ public sealed class TargetPanelViewModel : ViewModelBase
                 return;
             }
 
-            SyncSelectedTargetPickerItem();
             RefreshTargetActions();
             _handleSelectedTargetChanged(previousTarget, value);
         }
@@ -166,35 +129,7 @@ public sealed class TargetPanelViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Removes the currently selected target from the in-memory session.
-    /// </summary>
-    public void RemoveSelectedTarget()
-    {
-        if (SelectedTarget == null)
-        {
-            return;
-        }
-
-        string removedTargetName = SelectedTarget.DisplayName;
-        int removedIndex = Targets.IndexOf(SelectedTarget);
-        RemoveTargetItem(SelectedTarget);
-
-        if (Targets.Count == 0)
-        {
-            SelectedTarget = null;
-            _setStatus($"Removed target '{removedTargetName}'. Add another target path to continue.");
-            _handleTargetsChanged();
-            return;
-        }
-
-        int nextIndex = Math.Clamp(removedIndex, 0, Targets.Count - 1);
-        SelectedTarget = Targets[nextIndex];
-        _setStatus($"Removed target '{removedTargetName}'.");
-        _handleTargetsChanged();
-    }
-
-    /// <summary>
-    /// Removes a specific target row, preserving the previous selection when the removed item was not selected.
+    /// Removes a target row. The selection moves to a neighbor only when the removed target was selected.
     /// </summary>
     public void RemoveTarget(TargetListItemViewModel targetItem)
     {
@@ -203,20 +138,22 @@ public sealed class TargetPanelViewModel : ViewModelBase
             throw new ArgumentNullException(nameof(targetItem));
         }
 
+        int removedIndex = Targets.IndexOf(targetItem);
+        if (removedIndex < 0)
+        {
+            throw new InvalidOperationException($"Target '{targetItem.DisplayName}' is not in the target list.");
+        }
+
+        Targets.RemoveAt(removedIndex);
         if (ReferenceEquals(SelectedTarget, targetItem))
         {
-            RemoveSelectedTarget();
-            return;
+            SelectedTarget = Targets.Count == 0 ? null : Targets[Math.Clamp(removedIndex, 0, Targets.Count - 1)];
         }
 
-        TargetListItemViewModel? previousTarget = SelectedTarget;
-        SelectedTarget = targetItem;
-        RemoveSelectedTarget();
-
-        if (previousTarget != null && !ReferenceEquals(SelectedTarget, previousTarget))
-        {
-            SelectedTarget = previousTarget;
-        }
+        _setStatus(Targets.Count == 0
+            ? $"Removed target '{targetItem.DisplayName}'. Add another target path to continue."
+            : $"Removed target '{targetItem.DisplayName}'.");
+        _handleTargetsChanged();
     }
 
     /// <summary>
@@ -236,12 +173,11 @@ public sealed class TargetPanelViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Adds a restored or newly created real target row to both the working target list and the picker list.
+    /// Adds a restored or newly created target row to the target list.
     /// </summary>
     public void AddTargetItem(TargetListItemViewModel targetItem)
     {
         Targets.Add(targetItem);
-        TargetPickerItems.Insert(Math.Max(0, TargetPickerItems.Count - 1), new TargetPickerItemViewModel(targetItem));
     }
 
     /// <summary>
@@ -278,32 +214,5 @@ public sealed class TargetPanelViewModel : ViewModelBase
             ApplicationLogService.LogError(ex, "Target action '{ActionName}' failed.", descriptor.DisplayName);
             _setStatus($"Failed to run '{descriptor.DisplayName}': {ex.Message}");
         }
-    }
-
-    /// <summary>
-    /// Removes a real target row from both the working target list and the dropdown picker entries.
-    /// </summary>
-    private void RemoveTargetItem(TargetListItemViewModel targetItem)
-    {
-        Targets.Remove(targetItem);
-
-        TargetPickerItemViewModel? pickerItem = TargetPickerItems.FirstOrDefault(item => ReferenceEquals(item.TargetItem, targetItem));
-        if (pickerItem != null)
-        {
-            TargetPickerItems.Remove(pickerItem);
-        }
-    }
-
-    /// <summary>
-    /// Mirrors the real selected target into the dropdown selection so the collapsed picker always shows the active
-    /// target instead of the synthetic add row.
-    /// </summary>
-    private void SyncSelectedTargetPickerItem()
-    {
-        TargetPickerItemViewModel? pickerItem = SelectedTarget == null
-            ? null
-            : TargetPickerItems.FirstOrDefault(item => ReferenceEquals(item.TargetItem, SelectedTarget));
-
-        SetProperty(ref _selectedTargetPickerItem, pickerItem, nameof(SelectedTargetPickerItem));
     }
 }

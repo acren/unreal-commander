@@ -1,0 +1,132 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ext="clr-namespace:LocalAutomation.Extensions.Abstractions;assembly=LocalAutomation.Extensions.Abstractions"
+             xmlns:panels="clr-namespace:LocalAutomation.Avalonia.Views.Panels"
+             xmlns:vm="clr-namespace:LocalAutomation.Avalonia.ViewModels"
+             x:Class="LocalAutomation.Avalonia.Views.Panels.MainContentPanel"
+             x:DataType="vm:MainWindowViewModel">
+    <Grid RowDefinitions="Auto,*,Auto"
+          MinHeight="0"
+          Background="{DynamicResource GraphitePanelBrush}">
+        <!-- Setup header: the target, the operation to run on it, and the views of that setup. -->
+        <Border IsVisible="{Binding ExecutionWorkspace.IsSetupSelected}"
+                Padding="24,16,24,0"
+                BorderBrush="{DynamicResource GraphiteLineBrush}"
+                BorderThickness="0,0,0,1">
+            <StackPanel Spacing="16">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16" MinHeight="40">
+                    <TextBlock Text="Add a target to begin."
+                               Classes="muted"
+                               VerticalAlignment="Center"
+                               IsVisible="{Binding Target.SelectedTarget, Converter={x:Static ObjectConverters.IsNull}}" />
+                    <ContentControl Content="{Binding Target.SelectedTarget}">
+                        <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:TargetListItemViewModel">
+                                <StackPanel Spacing="2">
+                                    <TextBlock Classes="page-title" Text="{Binding DisplayName}" />
+                                    <TextBlock Classes="muted"
+                                               FontSize="12"
+                                               Text="{Binding TargetPath}"
+                                               TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ContentControl.ContentTemplate>
+                    </ContentControl>
+                    <ItemsControl Grid.Column="1"
+                                  ItemsSource="{Binding Target.TargetActions}"
+                                  VerticalAlignment="Center">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" Spacing="8" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:TargetContextActionViewModel">
+                                <Button Content="{Binding DisplayName}" Click="TargetAction_Click" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Grid>
+
+                <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="12">
+                    <TextBlock Text="Operation" Classes="soft" VerticalAlignment="Center" />
+                    <!-- Keep the operation control visually present even before it has choices so the dependency on
+                         target selection is explained in place instead of by an empty dropdown. -->
+                    <ComboBox Grid.Column="1"
+                              Width="260"
+                              Classes="operation-picker"
+                              IsEnabled="{Binding IsOperationPickerEnabled}"
+                              PlaceholderText="{Binding OperationPickerPlaceholderText}"
+                              ItemsSource="{Binding AvailableOperations}"
+                              SelectedItem="{Binding SelectedOperation}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="ext:OperationDescriptor">
+                                <TextBlock Text="{Binding DisplayName}" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <Button Grid.Column="2"
+                            Classes="primary"
+                            Padding="20,7"
+                            HorizontalAlignment="Right"
+                            Content="{Binding ExecuteButtonText}"
+                            IsEnabled="{Binding CanExecute}"
+                            Click="Execute_Click" />
+                </Grid>
+
+                <TabStrip x:Name="SetupTabs">
+                    <TabStripItem x:Name="OptionsTab" Content="Options" />
+                    <TabStripItem x:Name="PlanTab" Content="Plan" />
+                    <TabStripItem x:Name="CommandTab" Content="Command" IsVisible="{Binding CanCopyCommand}" />
+                </TabStrip>
+            </StackPanel>
+        </Border>
+
+        <Panel Grid.Row="1" MinHeight="0">
+            <panels:OptionsPanel>
+                <panels:OptionsPanel.IsVisible>
+                    <MultiBinding Converter="{x:Static BoolConverters.And}">
+                        <Binding Path="ExecutionWorkspace.IsSetupSelected" />
+                        <Binding Path="#OptionsTab.IsSelected" />
+                    </MultiBinding>
+                </panels:OptionsPanel.IsVisible>
+            </panels:OptionsPanel>
+            <panels:CommandPanel>
+                <panels:CommandPanel.IsVisible>
+                    <MultiBinding Converter="{x:Static BoolConverters.And}">
+                        <Binding Path="ExecutionWorkspace.IsSetupSelected" />
+                        <Binding Path="#CommandTab.IsSelected" />
+                    </MultiBinding>
+                </panels:CommandPanel.IsVisible>
+            </panels:CommandPanel>
+            <!-- The plan preview, sessions, and the application log share one workspace panel, so only one graph canvas and
+                 one log viewer exist. -->
+            <Panel>
+                <Panel.IsVisible>
+                    <MultiBinding Converter="{x:Static BoolConverters.Or}">
+                        <Binding Path="!ExecutionWorkspace.IsSetupSelected" />
+                        <Binding Path="#PlanTab.IsSelected" />
+                    </MultiBinding>
+                </Panel.IsVisible>
+                <panels:ExecutionWorkspacePanel DataContext="{Binding ExecutionWorkspace}" />
+            </Panel>
+        </Panel>
+
+        <!-- The reason is a full-width footer so long validation details have room and remain easy to copy. -->
+        <Border Grid.Row="2"
+                Background="{DynamicResource GraphiteDangerBackgroundBrush}"
+                BorderBrush="{DynamicResource GraphiteDangerBrush}"
+                BorderThickness="0,1,0,0"
+                Padding="24,10,24,12">
+            <Border.IsVisible>
+                <MultiBinding Converter="{x:Static BoolConverters.And}">
+                    <Binding Path="ExecutionWorkspace.IsSetupSelected" />
+                    <Binding Path="ShowExecuteDisabledReason" />
+                </MultiBinding>
+            </Border.IsVisible>
+            <SelectableTextBlock Text="{Binding ExecuteDisabledReason}"
+                                 Classes="status-danger"
+                                 TextWrapping="Wrap" />
+        </Border>
+    </Grid>
+</UserControl>

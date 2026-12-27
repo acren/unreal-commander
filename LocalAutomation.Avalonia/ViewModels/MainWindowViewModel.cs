@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia.Threading;
 using LocalAutomation.Application;
 using LocalAutomation.Core;
@@ -87,11 +89,13 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         _parameterSession.PropertyChanged += HandleOperationParametersChanged;
         Target = new TargetPanelViewModel(targets, contextActions, SetStatus, HandleSelectedTargetChanged, SaveSessionState);
         ExecutionWorkspace = new ExecutionWorkspaceViewModel(applicationSettingsService, execution, SetStatus);
+        ExecutionWorkspace.PropertyChanged += HandleExecutionWorkspacePropertyChanged;
+        ExecutionWorkspace.RuntimeTabs.CollectionChanged += HandleRuntimeTabsChanged;
         RestoreSessionState();
     }
 
     /// <summary>
-    /// Gets the target panel view model that owns target-picker state and target-scoped actions.
+    /// Gets the view model that owns the target list and target-scoped actions.
     /// </summary>
     public TargetPanelViewModel Target { get; }
 
@@ -307,6 +311,8 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
 
         _disposed = true;
         _parameterSession.PropertyChanged -= HandleOperationParametersChanged;
+        ExecutionWorkspace.PropertyChanged -= HandleExecutionWorkspacePropertyChanged;
+        ExecutionWorkspace.RuntimeTabs.CollectionChanged -= HandleRuntimeTabsChanged;
         _targetOptionValuesSaver.Dispose();
         _sessionSnapshotSaver.Dispose();
     }
@@ -322,13 +328,44 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
+    /// Selects a target and shows its setup in the main area.
+    /// </summary>
+    public void ShowTarget(TargetListItemViewModel target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+
+        Target.SelectedTarget = target;
+        ExecutionWorkspace.SelectedRuntimeTab = ExecutionWorkspace.PlanPreviewTab;
+    }
+
+    /// <summary>
+    /// Closes the finished sessions of a target and removes the target. A target with a running session cannot be removed.
+    /// </summary>
+    public async Task RemoveTargetAsync(TargetListItemViewModel target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        if (target.HasRunningSession)
+        {
+            throw new InvalidOperationException($"Target '{target.DisplayName}' cannot be removed while one of its sessions is running.");
+        }
+
+        // Closing a session also removes it from the target, so iterate over a copy.
+        foreach (RuntimeWorkspaceTabViewModel session in target.Sessions.ToList())
+        {
+            await ExecutionWorkspace.CloseRuntimeTabAsync(session);
+        }
+
+        Target.RemoveTarget(target);
+    }
+
+    /// <summary>
     /// Starts the current operation through the shared execution runtime and begins streaming logs into the shell.
     /// </summary>
     public void Execute()
     {
-        if (_currentOperation == null)
+        if (_currentOperation == null || SelectedTarget is not { } target)
         {
-            SetStatus("Select an operation before executing.");
+            SetStatus("Select a target and an operation before executing.");
             return;
         }
 
@@ -346,7 +383,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         // transitions, especially the initial Running state, are not missed by the UI.
         RuntimeExecutionSession session = _execution.StartExecution(_currentOperation, _parameterSession.RawValue, session =>
         {
-            ExecutionWorkspace.AttachExecutionSession(session);
+            target.AddSession(ExecutionWorkspace.AttachExecutionSession(session));
         });
         SetStatus($"Started {session.OperationName} for {session.TargetName}.");
     }
@@ -621,6 +658,47 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     private void HandleSelectedTargetChanged(TargetListItemViewModel? previousTarget, TargetListItemViewModel? selectedTarget)
     {
         ApplySelectedTargetChange(previousTarget, selectedTarget);
+        RefreshTargetRowSelection();
+    }
+
+    /// <summary>
+    /// Updates the target rows when the main area changes between target setup, a session, and the application log.
+    /// </summary>
+    private void HandleExecutionWorkspacePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(e.PropertyName) ||
+            string.Equals(e.PropertyName, nameof(ExecutionWorkspaceViewModel.IsSetupSelected), StringComparison.Ordinal))
+        {
+            RefreshTargetRowSelection();
+        }
+    }
+
+    /// <summary>
+    /// Removes a closed session from its target so the sidebar shows only sessions that the workspace still owns.
+    /// </summary>
+    private void HandleRuntimeTabsChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.Action != NotifyCollectionChangedAction.Remove)
+        {
+            return;
+        }
+
+        foreach (RuntimeWorkspaceTabViewModel closedTab in e.OldItems!)
+        {
+            // Each session belongs to one target, so stop at the first target that owned it.
+            _ = Target.Targets.Any(target => target.RemoveSession(closedTab));
+        }
+    }
+
+    /// <summary>
+    /// Marks the selected target's row only while the main area shows its setup, because a session row is marked otherwise.
+    /// </summary>
+    private void RefreshTargetRowSelection()
+    {
+        foreach (TargetListItemViewModel target in Target.Targets)
+        {
+            target.IsSelected = ExecutionWorkspace.IsSetupSelected && ReferenceEquals(target, SelectedTarget);
+        }
     }
 
     /// <summary>

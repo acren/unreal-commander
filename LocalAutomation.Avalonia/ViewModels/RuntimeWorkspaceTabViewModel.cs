@@ -54,7 +54,7 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
     public string Id { get; }
 
     /// <summary>
-    /// Gets the tab title shown in the strip.
+    /// Gets the title shown in the sidebar and the workspace header.
     /// </summary>
     public string Title { get; }
 
@@ -121,7 +121,7 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Gets or sets whether this tab is selected in the workspace strip.
+    /// Gets or sets whether the main area currently shows this item.
     /// </summary>
     public bool IsSelected
     {
@@ -130,19 +130,10 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Gets whether the tab should show a subtitle in the strip.
+    /// Gets the task that spans the whole execution session, so its metrics describe the complete run. Only items with
+    /// loaded tasks have one.
     /// </summary>
-    public bool ShowsSubtitle => Presentation.ShowSubtitle && !string.IsNullOrWhiteSpace(Subtitle);
-
-    /// <summary>
-    /// Gets whether the tab can use the compact title-only strip layout.
-    /// </summary>
-    public bool UsesCompactStripLayout => !ShowsStatusMarker && !ShowsSubtitle && !CanClose;
-
-    /// <summary>
-    /// Gets whether the tab should use the richer strip layout with status and subtitle support.
-    /// </summary>
-    public bool UsesDetailedStripLayout => !UsesCompactStripLayout;
+    public ExecutionTaskViewModel RootTask => _tasksById.Values.Single(task => task.ParentId == null);
 
     /// <summary>
     /// Gets whether this tab is the permanent application log tab.
@@ -160,24 +151,14 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
     public bool CanClose => Kind == RuntimeWorkspaceTabKind.ExecutionSession;
 
     /// <summary>
-    /// Gets whether this tab should expose session-level actions in its tab-strip context menu.
-    /// </summary>
-    public bool CanShowSessionActions => Kind == RuntimeWorkspaceTabKind.ExecutionSession;
-
-    /// <summary>
     /// Gets whether the tab has a durable session log path that can be copied to the clipboard.
     /// </summary>
-    public bool CanCopySessionLogPath => CanShowSessionActions && !string.IsNullOrWhiteSpace(SessionLogFilePath);
+    public bool CanCopySessionLogPath => !string.IsNullOrWhiteSpace(SessionLogFilePath);
 
     /// <summary>
     /// Gets whether the tab represents a running execution session.
     /// </summary>
     public bool IsRunning => Session is { IsRunning: true };
-
-    /// <summary>
-    /// Gets whether the strip should render a status marker for this tab.
-    /// </summary>
-    public bool ShowsStatusMarker => Presentation.ShowStatusMarker;
 
     /// <summary>
     /// Gets whether this tab should render the execution graph pane.

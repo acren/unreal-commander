@@ -65,9 +65,11 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
         _runtimeDurationTimer.Tick += HandleRuntimeDurationTimerTick;
         _applicationSettingsService.Settings.PropertyChanged += HandleApplicationSettingsChanged;
 
-        RuntimeTabs.Add(CreateApplicationLogTab());
-        RuntimeTabs.Add(CreatePlanPreviewTab());
-        SelectedRuntimeTab = RuntimeTabs[1];
+        ApplicationLogTab = CreateApplicationLogTab();
+        PlanPreviewTab = CreatePlanPreviewTab();
+        RuntimeTabs.Add(ApplicationLogTab);
+        RuntimeTabs.Add(PlanPreviewTab);
+        SelectedRuntimeTab = PlanPreviewTab;
         AttachApplicationLogStream();
     }
 
@@ -75,6 +77,22 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     /// Gets the runtime workspace tabs. The first two tabs are the permanent application-log and plan-preview tabs.
     /// </summary>
     public ObservableCollection<RuntimeWorkspaceTabViewModel> RuntimeTabs { get; } = new();
+
+    /// <summary>
+    /// Gets the permanent tab that shows application-level logs.
+    /// </summary>
+    public RuntimeWorkspaceTabViewModel ApplicationLogTab { get; }
+
+    /// <summary>
+    /// Gets the permanent tab that previews the plan of the selected target. Selecting it makes the main area show that
+    /// target's setup.
+    /// </summary>
+    public RuntimeWorkspaceTabViewModel PlanPreviewTab { get; }
+
+    /// <summary>
+    /// Gets whether the main area shows the setup of the selected target instead of a session or the application log.
+    /// </summary>
+    public bool IsSetupSelected => ReferenceEquals(SelectedRuntimeTab, PlanPreviewTab);
 
     /// <summary>
     /// Gets or sets the currently selected runtime workspace tab.
@@ -252,21 +270,21 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
             .SetTag("plan.has_result", plan != null)
             .SetTag("plan.task.count", plan?.Tasks.Count ?? 0);
 
-        RuntimeWorkspaceTabViewModel planTab = RuntimeTabs.First(tab => tab.Kind == RuntimeWorkspaceTabKind.PlanPreview);
-        planTab.SetTasks(plan?.Tasks ?? Array.Empty<RuntimeExecutionTask>());
-        planTab.Graph.SetGraph(plan?.Tasks);
-        RebuildTabSelectedLogEntries(planTab);
+        PlanPreviewTab.SetTasks(plan?.Tasks ?? Array.Empty<RuntimeExecutionTask>());
+        PlanPreviewTab.Graph.SetGraph(plan?.Tasks);
+        RebuildTabSelectedLogEntries(PlanPreviewTab);
 
-        if (ReferenceEquals(SelectedRuntimeTab, planTab))
+        if (IsSetupSelected)
         {
             RaiseSelectedGraphSelectionStateChanged();
         }
     }
 
     /// <summary>
-    /// Adds a newly started execution session to the workspace and begins mirroring its plan, task states, and logs.
+    /// Adds a newly started execution session to the workspace, begins mirroring its plan, task states, and logs, and
+    /// returns the selected tab that represents it.
     /// </summary>
-    public void AttachExecutionSession(RuntimeExecutionSession session)
+    public RuntimeWorkspaceTabViewModel AttachExecutionSession(RuntimeExecutionSession session)
     {
         if (session == null)
         {
@@ -279,7 +297,7 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
             title: session.OperationName,
             subtitle: session.TargetName,
             kind: RuntimeWorkspaceTabKind.ExecutionSession,
-            presentation: new RuntimeWorkspaceTabPresentation(showGraph: true, showLog: true, showSubtitle: true, showStatusMarker: true, showRuntimeMetrics: true),
+            presentation: new RuntimeWorkspaceTabPresentation(showGraph: true, showLog: true, showRuntimeMetrics: true),
             graph: graph,
             session: session);
         /* Runtime child-task insertion can mutate the live session graph between reads, so build the shared task-view
@@ -343,6 +361,7 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
 
         _attachedSessions[runtimeTab] = session;
         _ = WatchExecutionCompletionAsync(runtimeTab);
+        return runtimeTab;
     }
 
     /// <summary>
@@ -779,9 +798,8 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     /// </summary>
     private void AttachApplicationLogStream()
     {
-        RuntimeWorkspaceTabViewModel applicationTab = RuntimeTabs.First(tab => tab.Kind == RuntimeWorkspaceTabKind.ApplicationLog);
-        HookGraphSelection(applicationTab);
-        AttachLogStream(applicationTab, ApplicationLogService.LogStream);
+        HookGraphSelection(ApplicationLogTab);
+        AttachLogStream(ApplicationLogTab, ApplicationLogService.LogStream);
     }
 
     /// <summary>
@@ -1028,7 +1046,7 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Refreshes the selected runtime-tab duration once per second while any runtime session remains active.
+    /// Refreshes the visible session durations once per second while any runtime session remains active.
     /// </summary>
     private void HandleRuntimeDurationTimerTick(object? sender, EventArgs e)
     {
@@ -1041,6 +1059,13 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
         {
             SelectedRuntimeTab.RefreshLiveTaskDurations();
             RaisePropertyChanged(nameof(SelectedRuntimeMetrics));
+        }
+
+        /* The sidebar shows the total duration of every session. Refresh only the root task of the sessions that are not
+           selected, because none of their other tasks are visible. */
+        foreach (RuntimeWorkspaceTabViewModel tab in runtimeTabs.Where(tab => tab.IsRunning && !ReferenceEquals(tab, SelectedRuntimeTab)))
+        {
+            tab.RefreshTaskMetrics(new[] { tab.RootTask.Id });
         }
 
         bool shouldStopTimer = runningTabCount == 0;
@@ -1114,6 +1139,7 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
 
         RaiseWorkspaceProperties(
             "ExecutionWorkspace.RaiseSelectionStateChanged.Properties",
+            nameof(IsSetupSelected),
             nameof(IsRunning),
             nameof(SelectedRuntimeMetrics),
             nameof(SelectedRuntimeLogEntries),
@@ -1176,7 +1202,7 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Creates the permanent first workspace tab used for application-level logs.
+    /// Creates the permanent workspace tab used for application-level logs.
     /// </summary>
     private RuntimeWorkspaceTabViewModel CreateApplicationLogTab()
     {
@@ -1185,7 +1211,7 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
             title: "App Log",
             subtitle: string.Empty,
             kind: RuntimeWorkspaceTabKind.ApplicationLog,
-            presentation: new RuntimeWorkspaceTabPresentation(showGraph: false, showLog: true, showSubtitle: false, showStatusMarker: false, showRuntimeMetrics: false),
+            presentation: new RuntimeWorkspaceTabPresentation(showGraph: false, showLog: true, showRuntimeMetrics: false),
             graph: CreateExecutionGraphViewModel());
     }
 
@@ -1199,7 +1225,7 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
             title: "Plan",
             subtitle: "Current selection preview",
             kind: RuntimeWorkspaceTabKind.PlanPreview,
-            presentation: new RuntimeWorkspaceTabPresentation(showGraph: true, showLog: false, showSubtitle: false, showStatusMarker: false, showRuntimeMetrics: false),
+            presentation: new RuntimeWorkspaceTabPresentation(showGraph: true, showLog: false, showRuntimeMetrics: false),
             graph: CreateExecutionGraphViewModel());
         return planTab;
     }

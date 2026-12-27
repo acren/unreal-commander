@@ -1,0 +1,130 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:LocalAutomation.Avalonia.Controls"
+             xmlns:conv="clr-namespace:LocalAutomation.Avalonia.Converters"
+             xmlns:vm="clr-namespace:LocalAutomation.Avalonia.ViewModels"
+             x:Class="LocalAutomation.Avalonia.Views.Panels.SidebarPanel"
+             x:DataType="vm:MainWindowViewModel">
+    <UserControl.Resources>
+        <conv:DurationTextConverter x:Key="DurationTextConverter" />
+    </UserControl.Resources>
+    <Grid RowDefinitions="Auto,*,Auto" Margin="8,10" MinHeight="0">
+        <Grid ColumnDefinitions="*,Auto" Margin="10,0,4,6">
+            <TextBlock Text="Targets" Classes="panel-title muted" />
+            <Button Grid.Column="1"
+                    Classes="subtle"
+                    Width="24"
+                    Height="24"
+                    Padding="0"
+                    HorizontalContentAlignment="Center"
+                    VerticalContentAlignment="Center"
+                    ToolTip.Tip="Add target"
+                    AutomationProperties.Name="Add target"
+                    Click="AddTarget_Click">
+                <Path Data="M 5,0 L 5,10 M 0,5 L 10,5"
+                      StrokeThickness="1.4"
+                      Stroke="{Binding $parent[Button].Foreground}" />
+            </Button>
+        </Grid>
+
+        <ScrollViewer Grid.Row="1"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding Target.Targets}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:TargetListItemViewModel">
+                        <StackPanel Spacing="2" Margin="0,0,0,10">
+                            <!-- The remove button takes the place of the type label while the pointer is over the row, so
+                                 the row keeps its width and the name never moves. -->
+                            <Panel Classes="sidebar-entry">
+                                <Button Classes="sidebar-row"
+                                        Classes.active="{Binding IsSelected}"
+                                        ToolTip.Tip="{Binding TargetPath}"
+                                        Click="Target_Click">
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBlock Text="{Binding DisplayName}"
+                                                   FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Grid.Column="1"
+                                                   Classes="muted sidebar-detail"
+                                                   Text="{Binding TypeName}" />
+                                    </Grid>
+                                </Button>
+                                <!-- A disabled remove button still explains itself, because removal depends on the
+                                     sessions listed below. -->
+                                <Button Classes="close-chip sidebar-close"
+                                        IsEnabled="{Binding !HasRunningSession}"
+                                        ToolTip.ShowOnDisabled="True"
+                                        AutomationProperties.Name="Remove target"
+                                        Click="RemoveTarget_Click">
+                                    <ToolTip.Tip>
+                                        <Panel>
+                                            <TextBlock Text="Remove target" IsVisible="{Binding !HasRunningSession}" />
+                                            <TextBlock Text="A session is running. Terminate it to remove the target."
+                                                       IsVisible="{Binding HasRunningSession}" />
+                                        </Panel>
+                                    </ToolTip.Tip>
+                                </Button>
+                            </Panel>
+
+                            <ItemsControl ItemsSource="{Binding Sessions}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Spacing="2" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:RuntimeWorkspaceTabViewModel">
+                                        <Panel Classes="sidebar-entry">
+                                            <Button Classes="sidebar-row nested"
+                                                    Classes.active="{Binding IsSelected}"
+                                                    ToolTip.Tip="{Binding SessionStatusForIndicator}"
+                                                    PointerPressed="Session_PointerPressed"
+                                                    Click="Session_Click">
+                                                <Button.ContextMenu>
+                                                    <ContextMenu>
+                                                        <MenuItem Header="Copy Log Path"
+                                                                  Tag="{Binding}"
+                                                                  IsEnabled="{Binding CanCopySessionLogPath}"
+                                                                  Click="CopySessionLogPath_Click" />
+                                                    </ContextMenu>
+                                                </Button.ContextMenu>
+                                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                                    <controls:StatusIndicator Width="12"
+                                                                              VerticalAlignment="Center"
+                                                                              ShowLabel="False"
+                                                                              DotSize="6"
+                                                                              Status="{Binding SessionStatusForIndicator}" />
+                                                    <TextBlock Grid.Column="1"
+                                                               Text="{Binding Title}"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Grid.Column="2"
+                                                               Classes="muted sidebar-detail"
+                                                               Text="{Binding RootTask.Metrics.Duration, Converter={StaticResource DurationTextConverter}}" />
+                                                </Grid>
+                                            </Button>
+                                            <Button Classes="close-chip sidebar-close"
+                                                    ToolTip.Tip="Close session"
+                                                    AutomationProperties.Name="Close session"
+                                                    Click="CloseSession_Click" />
+                                        </Panel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+
+        <StackPanel Grid.Row="2" Spacing="2" Margin="0,8,0,0">
+            <Button Classes="sidebar-row"
+                    Classes.active="{Binding ExecutionWorkspace.ApplicationLogTab.IsSelected}"
+                    Content="App log"
+                    Click="ApplicationLog_Click" />
+            <Button Classes="sidebar-row"
+                    Content="Settings"
+                    Click="OpenSettings_Click" />
+        </StackPanel>
+    </Grid>
+</UserControl>

@@ -3,42 +3,20 @@
              xmlns:vm="clr-namespace:LocalAutomation.Avalonia.ViewModels"
              x:Class="LocalAutomation.Avalonia.Views.Panels.CommandPanel"
              x:DataType="vm:MainWindowViewModel">
-    <!-- This panel isolates the command preview and its execution actions. -->
-    <Border Classes="panel">
-        <Grid RowDefinitions="Auto,*,Auto" MinHeight="0">
-            <Border Padding="12,8" Background="{DynamicResource GraphiteCardBrush}" BorderBrush="{DynamicResource GraphiteLineBrush}" BorderThickness="0,0,0,2">
-                <TextBlock Text="COMMAND" Classes="panel-title" />
-            </Border>
-            <Border Grid.Row="1" Background="{DynamicResource GraphiteTerminalBrush}" MinHeight="0">
-                <ScrollViewer Margin="12,10,12,12"
-                              MinHeight="0"
-                              VerticalScrollBarVisibility="Auto"
-                              HorizontalScrollBarVisibility="Disabled">
-                    <!-- Let long command previews wrap and scroll vertically so the rail can stay narrow without
-                         forcing sideways scrolling for typical multi-line command inspection. -->
-                    <SelectableTextBlock Classes="mono"
-                                         Text="{Binding VisibleCommand}"
-                                         TextWrapping="Wrap" />
-                </ScrollViewer>
-            </Border>
-            <Border Grid.Row="2" Padding="12,10,12,12" BorderBrush="{DynamicResource GraphiteLineBrush}" BorderThickness="0,1,0,0">
-                <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-                    <Button Grid.Column="0"
-                            Classes="small"
-                            HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Center"
-                            Content="Copy"
-                            Click="CopyCommand_Click"
-                            IsEnabled="{Binding CanCopyCommand}" />
-                    <Button Grid.Column="1"
-                            Classes="primary small"
-                            HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Center"
-                            Content="{Binding ExecuteButtonText}"
-                            Click="Execute_Click"
-                            IsEnabled="{Binding CanExecute}" />
-                </Grid>
-            </Border>
-        </Grid>
-    </Border>
+    <!-- This panel isolates the command preview and its copy action. -->
+    <Grid ColumnDefinitions="*,Auto" Background="{DynamicResource GraphiteTerminalBrush}" MinHeight="0">
+        <ScrollViewer Padding="24,16"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+            <SelectableTextBlock Classes="mono"
+                                 Text="{Binding VisibleCommand}"
+                                 TextWrapping="Wrap" />
+        </ScrollViewer>
+        <Button Grid.Column="1"
+                Margin="0,12,24,0"
+                VerticalAlignment="Top"
+                Content="Copy"
+                Click="CopyCommand_Click"
+                IsEnabled="{Binding CanCopyCommand}" />
+    </Grid>
 </UserControl>

@@ -188,6 +188,10 @@
             <Setter Property="Foreground" Value="{DynamicResource GraphiteTextSoftBrush}" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
+        <Style Selector="TextBlock.page-title">
+            <Setter Property="FontSize" Value="18" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
         <Style Selector="TextBlock.muted">
             <Setter Property="Foreground" Value="{DynamicResource GraphiteTextMutedBrush}" />
         </Style>
@@ -234,6 +238,7 @@
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="4" />
             <Setter Property="Padding" Value="12,6" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
         <Style Selector="Button:pointerover">
@@ -314,7 +319,7 @@
             <Setter Property="Background" Value="{DynamicResource GraphiteCardBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource GraphiteTextSoftBrush}" />
         </Style>
-        <!-- Close chips share one touch target so tab and target-row affordances can sit on the same visual rail. -->
+        <!-- Close chips share one touch target so every sidebar row affordance sits on the same visual rail. -->
         <Style Selector="Button.close-chip">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="Transparent" />
@@ -353,75 +358,59 @@
             <Setter Property="Foreground" Value="{DynamicResource GraphiteDangerBrush}" />
             <Setter Property="BorderBrush" Value="#66EF8680" />
         </Style>
-        <Style Selector="Button.tab">
+        <!-- Sidebar rows are flat buttons, so only the row that the main area shows has a persistent background. -->
+        <Style Selector="Button.sidebar-row">
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="CornerRadius" Value="0" />
-            <Setter Property="Padding" Value="0" />
-            <Setter Property="FontSize" Value="11" />
-            <Setter Property="FontWeight" Value="Bold" />
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextMutedBrush}" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
-        <Style Selector="Button.tab /template/ ContentPresenter">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderBrush" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0,0,0,2" />
-            <Setter Property="CornerRadius" Value="0" />
-            <Setter Property="Padding" Value="17,6,17,6" />
-            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+        <Style Selector="Button.sidebar-row.nested">
+            <Setter Property="Padding" Value="24,0,10,0" />
         </Style>
-        <!-- Closable tabs reserve the close-chip lane through padding so the content tree can stay shared. -->
-        <Style Selector="Button.tab.closable /template/ ContentPresenter">
-            <Setter Property="Padding" Value="16,6,40,6" />
+        <!-- Fluent sets its button state brushes on the template part, so row states must target the same part. -->
+        <Style Selector="Button.sidebar-row:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource GraphiteDropdownHoverBrush}" />
         </Style>
-        <Style Selector="Button.tab:pointerover">
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextSoftBrush}" />
-        </Style>
-        <Style Selector="Button.tab:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource GraphiteActiveBackgroundBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineStrongBrush}" />
-        </Style>
-        <Style Selector="Button.tab.active">
+        <Style Selector="Button.sidebar-row.active">
             <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
         </Style>
-        <Style Selector="Button.tab.active /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource GraphiteActiveBackgroundBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteAccentBrush}" />
+        <Style Selector="Button.sidebar-row.active /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource GraphiteDropdownSelectedBrush}" />
         </Style>
-        <Style Selector="Button.tab.active:pointerover">
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
+        <Style Selector="TextBlock.sidebar-detail">
+            <Setter Property="FontSize" Value="12" />
         </Style>
-        <Style Selector="Button.tab.active:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource GraphiteActiveBackgroundBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteAccentBrush}" />
-        </Style>
-        <Style Selector="Button.tab TextBlock.panel-title">
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextMutedBrush}" />
-            <Setter Property="Opacity" Value="0.88" />
+        <!-- The close button stays in the tab order while transparent and appears on pointer or keyboard access. -->
+        <Style Selector="Button.sidebar-close">
+            <Setter Property="HorizontalAlignment" Value="Right" />
             <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,0,6,0" />
+            <Setter Property="Opacity" Value="0" />
         </Style>
-        <Style Selector="Button.tab:pointerover TextBlock.panel-title">
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextSoftBrush}" />
-            <Setter Property="Opacity" Value="0.96" />
-        </Style>
-        <Style Selector="Button.tab.active TextBlock.panel-title">
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
+        <Style Selector="Panel.sidebar-entry:pointerover Button.sidebar-close, Button.sidebar-close:focus-visible">
             <Setter Property="Opacity" Value="1" />
         </Style>
-        <Style Selector="TextBlock.tab-subtitle">
-            <Setter Property="FontSize" Value="10" />
+        <Style Selector="Panel.sidebar-entry:pointerover Button.sidebar-close:disabled">
+            <Setter Property="Opacity" Value="0.4" />
+        </Style>
+        <Style Selector="Panel.sidebar-entry:pointerover TextBlock.sidebar-detail">
+            <Setter Property="Opacity" Value="0" />
+        </Style>
+        <Style Selector="TabStripItem">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Padding" Value="0,0,0,4" />
+            <Setter Property="Margin" Value="0,0,24,0" />
             <Setter Property="Foreground" Value="{DynamicResource GraphiteTextMutedBrush}" />
-            <Setter Property="Opacity" Value="0.7" />
-            <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
-        <Style Selector="Button.tab:pointerover TextBlock.tab-subtitle">
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextSoftBrush}" />
-            <Setter Property="Opacity" Value="0.9" />
-        </Style>
-        <Style Selector="Button.tab.active TextBlock.tab-subtitle">
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextSoftBrush}" />
-            <Setter Property="Opacity" Value="0.94" />
+        <Style Selector="TabStripItem:selected">
+            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
         </Style>
         <Style Selector="Border.runtime-status-dot">
             <Setter Property="Background" Value="{DynamicResource GraphiteTextMutedBrush}" />
@@ -590,16 +579,6 @@
         <Style Selector="ComboBox /template/ ToggleButton:pointerover">
             <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineStrongBrush}" />
         </Style>
-        <Style Selector="ComboBox.target-picker">
-            <Setter Property="MinHeight" Value="58" />
-        </Style>
-        <Style Selector="ComboBox.target-picker:pointerover /template/ ToggleButton">
-            <Setter Property="Background" Value="{DynamicResource GraphiteCardBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineStrongBrush}" />
-        </Style>
-        <Style Selector="ComboBox.target-picker:focus /template/ ToggleButton">
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteAccentBrush}" />
-        </Style>
         <!-- Override the Fluent disabled brushes at the same template parts Fluent uses so the intentionally disabled
              operation picker still reads like one of our graphite inputs instead of falling back to a washed-out gray. -->
         <Style Selector="ComboBox.operation-picker:disabled /template/ Border#Background">
@@ -648,62 +627,10 @@
         <Style Selector="ComboBoxItem:pointerover TextBlock, ComboBoxItem:selected TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
         </Style>
-        <Style Selector="ComboBox.target-picker ComboBoxItem">
-            <Setter Property="Padding" Value="12,10" />
-        </Style>
-        <Style Selector="ComboBox.target-picker ComboBoxItem:last-child">
-            <Setter Property="Margin" Value="0,6,0,0" />
-            <Setter Property="Padding" Value="12,12" />
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineBrush}" />
-            <Setter Property="BorderThickness" Value="0,1,0,0" />
-            <Setter Property="CornerRadius" Value="0" />
-        </Style>
-        <!-- Target-row remove buttons reuse the shared close-chip baseline and only swap in a slightly stronger
-             outlined hover/pressed treatment so the affordance reads clearly inside the picker row. -->
-        <Style Selector="Button.close-chip.target-remove:pointerover">
-            <Setter Property="Background" Value="#30FFFFFF" />
-            <Setter Property="BorderBrush" Value="#48FFFFFF" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
-        </Style>
-        <Style Selector="Button.close-chip.target-remove:pressed">
-            <Setter Property="Background" Value="#44FFFFFF" />
-            <Setter Property="BorderBrush" Value="#58FFFFFF" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
-        </Style>
         <Style Selector="AutoCompleteBox /template/ TextBox">
             <Setter Property="Background" Value="{DynamicResource GraphiteInputBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineSubtleBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
-        </Style>
-
-        <!-- The target list uses the selection border rather than Fluent's filled highlight. -->
-        <Style Selector="ListBox.targets-list">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Padding" Value="0" />
-        </Style>
-        <Style Selector="ListBox.targets-list ListBoxItem">
-            <Setter Property="Margin" Value="0,0,0,4" />
-            <Setter Property="Padding" Value="10,8" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineSubtleBrush}" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="4" />
-            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-        </Style>
-        <Style Selector="ListBox.targets-list ListBoxItem:pointerover">
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineStrongBrush}" />
-        </Style>
-        <Style Selector="ListBox.targets-list ListBoxItem:selected">
-            <Setter Property="Background" Value="{DynamicResource GraphiteActiveBackgroundBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteActiveBorderBrush}" />
-        </Style>
-        <Style Selector="ListBox.targets-list ScrollViewer">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Padding" Value="0" />
         </Style>
 
         <!-- Property-grid specific styles pull the embedded editor controls toward the same compact graphite language. -->

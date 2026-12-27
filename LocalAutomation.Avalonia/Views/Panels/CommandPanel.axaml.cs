@@ -5,7 +5,7 @@ using LocalAutomation.Avalonia.ViewModels;
 namespace LocalAutomation.Avalonia.Views.Panels;
 
 /// <summary>
-/// Hosts the command preview and command actions.
+/// Hosts the command preview and its copy action.
 /// </summary>
 public partial class CommandPanel : UserControl
 {
@@ -43,13 +43,5 @@ public partial class CommandPanel : UserControl
 
         await clipboard.SetTextAsync(commandText);
         ViewModel.SetStatus("Copied the current command preview to the clipboard.");
-    }
-
-    /// <summary>
-    /// Starts the selected operation from the shell.
-    /// </summary>
-    private void Execute_Click(object? sender, RoutedEventArgs e)
-    {
-        ViewModel.Execute();
     }
 }
