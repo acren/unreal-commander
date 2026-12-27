@@ -5,8 +5,8 @@ using Avalonia.Data.Converters;
 namespace LocalAutomation.Avalonia.Converters;
 
 /// <summary>
-/// Decides whether a compact task cell must name its status. Planned, running, and completed are the expected states and
-/// need only their dot, so the remaining states stand out in a large table.
+/// Decides whether a compact task cell must name its status. Running and completed tasks show their time beside the dot,
+/// so a label would only crowd a narrow column. Every other state needs its label to say what the dot means.
 /// </summary>
 public sealed class TaskStatusNeedsLabelConverter : IValueConverter
 {
@@ -15,7 +15,7 @@ public sealed class TaskStatusNeedsLabelConverter : IValueConverter
     /// </summary>
     public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
-        return value is not (ExecutionTaskDisplayStatus.Planned or ExecutionTaskDisplayStatus.Running or ExecutionTaskDisplayStatus.Completed);
+        return value is not (ExecutionTaskDisplayStatus.Running or ExecutionTaskDisplayStatus.Completed);
     }
 
     /// <summary>
