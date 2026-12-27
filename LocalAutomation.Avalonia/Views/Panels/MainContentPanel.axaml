@@ -5,12 +5,26 @@
              xmlns:vm="clr-namespace:LocalAutomation.Avalonia.ViewModels"
              x:Class="LocalAutomation.Avalonia.Views.Panels.MainContentPanel"
              x:DataType="vm:MainWindowViewModel">
+    <UserControl.Styles>
+        <!-- Without page scrolling, the content gets exactly the visible height, so a session or log fills the area and
+             scrolls inside its own panes. -->
+        <Style Selector="ScrollViewer.main-page">
+            <Setter Property="VerticalScrollBarVisibility" Value="Disabled" />
+        </Style>
+        <Style Selector="ScrollViewer.main-page.setup">
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+        </Style>
+        <Style Selector="Border.workspace-host.setup">
+            <Setter Property="BorderBrush" Value="{DynamicResource GraphiteLineBrush}" />
+            <Setter Property="BorderThickness" Value="0,1,0,0" />
+        </Style>
+    </UserControl.Styles>
     <Grid RowDefinitions="Auto,*,Auto"
           MinHeight="0"
           Background="{DynamicResource GraphitePanelBrush}">
-        <!-- Setup header: the target, the operation to run on it, and the views of that setup. -->
+        <!-- Setup header: the target and the operation to run on it. -->
         <Border IsVisible="{Binding ExecutionWorkspace.IsSetupSelected}"
-                Padding="24,16,24,0"
+                Padding="24,16"
                 BorderBrush="{DynamicResource GraphiteLineBrush}"
                 BorderThickness="0,0,0,1">
             <StackPanel Spacing="16">
@@ -73,44 +87,34 @@
                             IsEnabled="{Binding CanExecute}"
                             Click="Execute_Click" />
                 </Grid>
-
-                <TabStrip x:Name="SetupTabs">
-                    <TabStripItem x:Name="OptionsTab" Content="Options" />
-                    <TabStripItem x:Name="PlanTab" Content="Plan" />
-                    <TabStripItem x:Name="CommandTab" Content="Command" IsVisible="{Binding CanCopyCommand}" />
-                </TabStrip>
             </StackPanel>
         </Border>
 
-        <Panel Grid.Row="1" MinHeight="0">
-            <panels:OptionsPanel>
-                <panels:OptionsPanel.IsVisible>
-                    <MultiBinding Converter="{x:Static BoolConverters.And}">
-                        <Binding Path="ExecutionWorkspace.IsSetupSelected" />
-                        <Binding Path="#OptionsTab.IsSelected" />
-                    </MultiBinding>
-                </panels:OptionsPanel.IsVisible>
-            </panels:OptionsPanel>
-            <panels:CommandPanel>
-                <panels:CommandPanel.IsVisible>
-                    <MultiBinding Converter="{x:Static BoolConverters.And}">
-                        <Binding Path="ExecutionWorkspace.IsSetupSelected" />
-                        <Binding Path="#CommandTab.IsSelected" />
-                    </MultiBinding>
-                </panels:CommandPanel.IsVisible>
-            </panels:CommandPanel>
-            <!-- The plan preview, sessions, and the application log share one workspace panel, so only one graph canvas and
-                 one log viewer exist. -->
-            <Panel>
-                <Panel.IsVisible>
-                    <MultiBinding Converter="{x:Static BoolConverters.Or}">
-                        <Binding Path="!ExecutionWorkspace.IsSetupSelected" />
-                        <Binding Path="#PlanTab.IsSelected" />
-                    </MultiBinding>
-                </Panel.IsVisible>
-                <panels:ExecutionWorkspacePanel DataContext="{Binding ExecutionWorkspace}" />
-            </Panel>
-        </Panel>
+        <!-- The setup is one page: the options, the command, and the plan all scroll together at their full height. -->
+        <ScrollViewer Grid.Row="1"
+                      Classes="main-page"
+                      Classes.setup="{Binding ExecutionWorkspace.IsSetupSelected}"
+                      HorizontalScrollBarVisibility="Disabled">
+            <Grid RowDefinitions="Auto,Auto,*">
+                <panels:OptionsPanel IsVisible="{Binding ExecutionWorkspace.IsSetupSelected}" />
+                <!-- Only operations that run one command have a preview. -->
+                <panels:CommandPanel Grid.Row="1">
+                    <panels:CommandPanel.IsVisible>
+                        <MultiBinding Converter="{x:Static BoolConverters.And}">
+                            <Binding Path="ExecutionWorkspace.IsSetupSelected" />
+                            <Binding Path="CanCopyCommand" />
+                        </MultiBinding>
+                    </panels:CommandPanel.IsVisible>
+                </panels:CommandPanel>
+                <!-- The plan preview, sessions, and the application log share one workspace panel, so only one graph canvas
+                     and one log viewer exist. -->
+                <Border Grid.Row="2"
+                        Classes="workspace-host"
+                        Classes.setup="{Binding ExecutionWorkspace.IsSetupSelected}">
+                    <panels:ExecutionWorkspacePanel DataContext="{Binding ExecutionWorkspace}" />
+                </Border>
+            </Grid>
+        </ScrollViewer>
 
         <!-- The reason is a full-width footer so long validation details have room and remain easy to copy. -->
         <Border Grid.Row="2"

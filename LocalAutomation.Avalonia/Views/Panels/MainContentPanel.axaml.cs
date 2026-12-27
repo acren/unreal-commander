@@ -1,4 +1,3 @@
-using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using LocalAutomation.Avalonia.ViewModels;
@@ -16,24 +15,12 @@ public partial class MainContentPanel : UserControl
     public MainContentPanel()
     {
         InitializeComponent();
-        CommandTab.PropertyChanged += HandleCommandTabPropertyChanged;
     }
 
     /// <summary>
     /// Gets the shared shell view model backing this panel.
     /// </summary>
     private MainWindowViewModel ViewModel => (MainWindowViewModel)DataContext!;
-
-    /// <summary>
-    /// Returns to the options when the open command view disappears, because a hidden tab would otherwise stay selected.
-    /// </summary>
-    private void HandleCommandTabPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
-    {
-        if (e.Property == IsVisibleProperty && !CommandTab.IsVisible && CommandTab.IsSelected)
-        {
-            SetupTabs.SelectedItem = OptionsTab;
-        }
-    }
 
     /// <summary>
     /// Executes a target action.

@@ -4,7 +4,9 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 using Avalonia.Markup.Xaml;
+using Avalonia.Media;
 using LocalAutomation.Avalonia.Controls;
 using LocalAutomation.Avalonia.ViewModels;
 using LocalAutomation.Core;
@@ -22,6 +24,8 @@ public partial class ExecutionWorkspacePanel : UserControl
     private ExecutionGraphCanvas _executionGraphCanvas = null!;
     // Reveals the selected task after successful log task navigation while the table is shown.
     private ExecutionTaskTableView _taskTable = null!;
+    // Moves with the visible area of a scrolling page, together with the table headings.
+    private StackPanel _viewSwitch = null!;
     private Border? _graphHost;
     private GridSplitter? _graphLogSplitter;
     private Border? _logHost;
@@ -227,6 +231,19 @@ public partial class ExecutionWorkspacePanel : UserControl
     }
 
     /// <summary>
+    /// Keeps the view switch and the table headings at the top of the visible area while a surrounding page scrolls. In a
+    /// session the host is always fully visible, so the offset is zero.
+    /// </summary>
+    private void HandleGraphHostEffectiveViewportChanged(object? sender, EffectiveViewportChangedEventArgs e)
+    {
+        // Stop at the last row, so the headings leave the page together with the table.
+        double maximumOffset = Math.Max(0, ((Control)sender!).Bounds.Height - ExecutionTaskTableView.HeadingHeight);
+        TranslateTransform offset = new(0, Math.Clamp(e.EffectiveViewport.Y, 0, maximumOffset));
+        _viewSwitch.RenderTransform = offset;
+        _taskTable.SetHeadingTransform(offset);
+    }
+
+    /// <summary>
     /// Loads the compiled Avalonia markup for the execution workspace panel.
     /// </summary>
     private void InitializeComponent()
@@ -238,7 +255,11 @@ public partial class ExecutionWorkspacePanel : UserControl
         _taskTable = this.FindControl<ExecutionTaskTableView>("TaskTable")
             ?? throw new InvalidOperationException($"{nameof(ExecutionWorkspacePanel)} requires the TaskTable control.");
         _taskTable.SetNodeContextMenuController(_graphNodeContextMenuController);
-        _graphHost = this.FindControl<Border>("GraphHost");
+        _viewSwitch = this.FindControl<StackPanel>("ViewSwitch")
+            ?? throw new InvalidOperationException($"{nameof(ExecutionWorkspacePanel)} requires the ViewSwitch control.");
+        _graphHost = this.FindControl<Border>("GraphHost")
+            ?? throw new InvalidOperationException($"{nameof(ExecutionWorkspacePanel)} requires the GraphHost control.");
+        _graphHost.EffectiveViewportChanged += HandleGraphHostEffectiveViewportChanged;
         _graphLogSplitter = this.FindControl<GridSplitter>("GraphLogSplitter");
         _logHost = this.FindControl<Border>("LogHost")
             ?? throw new InvalidOperationException($"{nameof(ExecutionWorkspacePanel)} requires the LogHost control.");

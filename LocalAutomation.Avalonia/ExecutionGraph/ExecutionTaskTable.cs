@@ -15,12 +15,12 @@ public sealed class ExecutionTaskTable
     /// <summary>
     /// Gets the empty table used before a task snapshot has been loaded.
     /// </summary>
-    public static ExecutionTaskTable Empty { get; } = new(Array.Empty<ExecutionNodeViewModel>(), Array.Empty<ExecutionTaskTableRow>());
+    public static ExecutionTaskTable Empty { get; } = new(Array.Empty<ExecutionTaskTableCell>(), Array.Empty<ExecutionTaskTableRow>());
 
     /// <summary>
     /// Creates a table from prepared columns and rows.
     /// </summary>
-    private ExecutionTaskTable(IReadOnlyList<ExecutionNodeViewModel> columns, IReadOnlyList<ExecutionTaskTableRow> rows)
+    private ExecutionTaskTable(IReadOnlyList<ExecutionTaskTableCell> columns, IReadOnlyList<ExecutionTaskTableRow> rows)
     {
         Columns = columns;
         Rows = rows;
@@ -29,7 +29,7 @@ public sealed class ExecutionTaskTable
     /// <summary>
     /// Gets the branch tasks shown as column headings, or an empty list when the table is a plain tree.
     /// </summary>
-    public IReadOnlyList<ExecutionNodeViewModel> Columns { get; }
+    public IReadOnlyList<ExecutionTaskTableCell> Columns { get; }
 
     /// <summary>
     /// Gets the rows in plan order, with every parent directly above its children.
@@ -59,13 +59,13 @@ public sealed class ExecutionTaskTable
             AddTaskRows(rootId, depth: 0);
         }
 
-        return new ExecutionTaskTable(columnIds.Select(id => nodesById[id]).ToList(), rows);
+        return new ExecutionTaskTable(columnIds.Select(id => new ExecutionTaskTableCell(nodesById[id])).ToList(), rows);
 
         // Adds one task that belongs to no column, followed by its children.
         void AddTaskRows(RuntimeExecutionTaskId taskId, int depth)
         {
             ExecutionNodeViewModel node = nodesById[taskId];
-            rows.Add(new ExecutionTaskTableRow(node.Task.Title, depth, new[] { node }));
+            rows.Add(new ExecutionTaskTableRow(node.Task.Title, depth, new[] { new ExecutionTaskTableCell(node) }));
             foreach (RuntimeExecutionTaskId childId in projection.GetDirectChildIds(taskId))
             {
                 if (!columnIds.Contains(childId))
@@ -92,7 +92,7 @@ public sealed class ExecutionTaskTable
                 List<RuntimeExecutionTaskId?> taskIds = stepsByColumn
                     .Select(steps => steps.TryGetValue(step, out RuntimeExecutionTaskId id) ? id : (RuntimeExecutionTaskId?)null)
                     .ToList();
-                rows.Add(new ExecutionTaskTableRow(step.Title, depth, taskIds.Select(id => id is { } taskId ? nodesById[taskId] : null).ToList()));
+                rows.Add(new ExecutionTaskTableRow(step.Title, depth, taskIds.Select(id => new ExecutionTaskTableCell(id is { } taskId ? nodesById[taskId] : null)).ToList()));
                 AddSharedRows(taskIds, depth + 1);
             }
         }
@@ -112,6 +112,38 @@ public sealed class ExecutionTaskTable
 
             return steps;
         }
+    }
+
+    /// <summary>
+    /// Takes over the nodes of a newer table when both tables have the same rows and columns, and returns whether they do.
+    /// A plan preview creates new tasks for every option change, although most changes keep its shape.
+    /// </summary>
+    internal bool TryUpdateNodes(ExecutionTaskTable newer)
+    {
+        ArgumentNullException.ThrowIfNull(newer);
+
+        bool hasSameShape = Columns.Count == newer.Columns.Count &&
+            Rows.Count == newer.Rows.Count &&
+            Rows.Zip(newer.Rows).All(pair => pair.First.HasSameShape(pair.Second));
+        if (!hasSameShape)
+        {
+            return false;
+        }
+
+        foreach ((ExecutionTaskTableCell current, ExecutionTaskTableCell replacement) in EnumerateCells().Zip(newer.EnumerateCells()))
+        {
+            current.Node = replacement.Node;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Returns the heading cells and then the cells of every row in order.
+    /// </summary>
+    private IEnumerable<ExecutionTaskTableCell> EnumerateCells()
+    {
+        return Columns.Concat(Rows.SelectMany(row => row.Cells));
     }
 
     /// <summary>
@@ -155,7 +187,7 @@ public sealed class ExecutionTaskTableRow
     /// <summary>
     /// Creates a row from its title, tree depth, and cells.
     /// </summary>
-    public ExecutionTaskTableRow(string title, int depth, IReadOnlyList<ExecutionNodeViewModel?> cells)
+    public ExecutionTaskTableRow(string title, int depth, IReadOnlyList<ExecutionTaskTableCell> cells)
     {
         Title = title;
         Depth = depth;
@@ -173,8 +205,42 @@ public sealed class ExecutionTaskTableRow
     public int Depth { get; }
 
     /// <summary>
-    /// Gets one cell that spans the full width for a task outside the columns, or one cell per column. A cell is null when
-    /// its column does not have this step.
+    /// Gets one cell that spans the full width for a task outside the columns, or one cell per column.
     /// </summary>
-    public IReadOnlyList<ExecutionNodeViewModel?> Cells { get; }
+    public IReadOnlyList<ExecutionTaskTableCell> Cells { get; }
+
+    /// <summary>
+    /// Returns whether another row can replace this one by changing only the nodes in its cells.
+    /// </summary>
+    internal bool HasSameShape(ExecutionTaskTableRow other)
+    {
+        return Depth == other.Depth &&
+            Cells.Count == other.Cells.Count &&
+            string.Equals(Title, other.Title, StringComparison.Ordinal);
+    }
+}
+
+/// <summary>
+/// Holds the task shown at one table position. The task can change while the position stays the same.
+/// </summary>
+public sealed class ExecutionTaskTableCell : ViewModelBase
+{
+    private ExecutionNodeViewModel? _node;
+
+    /// <summary>
+    /// Creates a cell for the provided node.
+    /// </summary>
+    public ExecutionTaskTableCell(ExecutionNodeViewModel? node)
+    {
+        _node = node;
+    }
+
+    /// <summary>
+    /// Gets the node of the task, or null when the column does not have this step.
+    /// </summary>
+    public ExecutionNodeViewModel? Node
+    {
+        get => _node;
+        internal set => SetProperty(ref _node, value);
+    }
 }

@@ -82,21 +82,25 @@
 
     <Grid RowDefinitions="Auto,*">
         <!-- The headings are outside the scroll area, so they stay visible while the rows scroll. The left cell is empty,
-             because the host shows its view switch there. The row stays even without columns to keep room for it. -->
-        <Border Classes="task-row"
+             because the host shows its view switch there. The row stays even without columns to keep room for it, and it is
+             above the rows so that it can move over them. -->
+        <Border x:Name="Heading"
+                Classes="task-row"
+                ZIndex="1"
+                Height="{x:Static controls:ExecutionTaskTableView.HeadingHeight}"
                 Background="{DynamicResource GraphitePanelBrush}">
-            <Grid ColumnDefinitions="2*,3*" MinHeight="52">
+            <Grid ColumnDefinitions="2*,3*">
                 <ItemsControl Grid.Column="1"
                               ItemsSource="{Binding TaskTable.Columns}"
                               ItemsPanel="{StaticResource CellsPanel}">
                     <ItemsControl.ItemTemplate>
-                        <DataTemplate x:DataType="vm:ExecutionNodeViewModel">
+                        <DataTemplate x:DataType="graph:ExecutionTaskTableCell">
                             <StackPanel Margin="0,8,0,4">
-                                <TextBlock Text="{Binding Task.Title}"
+                                <TextBlock Text="{Binding Node.Task.Title}"
                                            Classes="panel-title"
                                            Margin="8,0"
                                            TextTrimming="CharacterEllipsis" />
-                                <ContentControl Content="{Binding}"
+                                <ContentControl Content="{Binding Node}"
                                                 HorizontalContentAlignment="Stretch"
                                                 ContentTemplate="{StaticResource TaskCellTemplate}" />
                             </StackPanel>
@@ -109,11 +113,17 @@
         <ScrollViewer Grid.Row="1"
                       VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled">
-            <ItemsControl ItemsSource="{Binding TaskTable.Rows}">
+            <!-- A plan change with different rows replaces all of them, so only the rows near the visible area get controls. -->
+            <ItemsControl x:Name="Rows" ItemsSource="{Binding TaskTable.Rows}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <VirtualizingStackPanel />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="graph:ExecutionTaskTableRow">
-                        <Border Classes="task-row">
-                            <Grid ColumnDefinitions="2*,3*" MinHeight="30">
+                        <Border Classes="task-row" Height="31">
+                            <Grid ColumnDefinitions="2*,3*">
                                 <!-- A transparent background makes the full title area clickable, not only the text. -->
                                 <Border Background="Transparent" PointerPressed="RowTitle_PointerPressed">
                                     <TextBlock Text="{Binding Title}"
@@ -125,8 +135,16 @@
                                 </Border>
                                 <ItemsControl Grid.Column="1"
                                               ItemsSource="{Binding Cells}"
-                                              ItemsPanel="{StaticResource CellsPanel}"
-                                              ItemTemplate="{StaticResource TaskCellTemplate}" />
+                                              ItemsPanel="{StaticResource CellsPanel}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="graph:ExecutionTaskTableCell">
+                                            <!-- The template keeps its controls when only the task of the cell changes. -->
+                                            <ContentControl Content="{Binding Node}"
+                                                            HorizontalContentAlignment="Stretch"
+                                                            ContentTemplate="{StaticResource TaskCellTemplate}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                             </Grid>
                         </Border>
                     </DataTemplate>

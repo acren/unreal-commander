@@ -3,7 +3,7 @@ using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
-using Avalonia.VisualTree;
+using Avalonia.Media;
 using LocalAutomation.Avalonia.ExecutionGraph;
 using LocalAutomation.Avalonia.ViewModels;
 
@@ -15,6 +15,11 @@ namespace LocalAutomation.Avalonia.Controls;
 /// </summary>
 public partial class ExecutionTaskTableView : UserControl
 {
+    /// <summary>
+    /// The height of the heading row, including its bottom line.
+    /// </summary>
+    public const double HeadingHeight = 53;
+
     // Supplies the same copy actions as the graph nodes.
     private ExecutionGraphNodeContextMenuController? _nodeContextMenuController;
 
@@ -35,15 +40,38 @@ public partial class ExecutionTaskTableView : UserControl
     }
 
     /// <summary>
-    /// Scrolls the selected task into view and returns whether the table currently shows it.
+    /// Moves the heading row over the task rows, so a surrounding page can keep it visible while the table scrolls away.
+    /// </summary>
+    internal void SetHeadingTransform(ITransform transform)
+    {
+        Heading.RenderTransform = transform;
+    }
+
+    /// <summary>
+    /// Scrolls the selected task into view and returns whether the table contains it.
     /// </summary>
     internal bool TryScrollToSelectedTask()
     {
-        Button? selectedCell = this.GetVisualDescendants()
-            .OfType<Button>()
-            .FirstOrDefault(button => button.Classes.Contains("task-cell") && button.DataContext is ExecutionNodeViewModel { IsSelected: true });
-        selectedCell?.BringIntoView();
-        return selectedCell != null;
+        if (DataContext is not ExecutionGraphViewModel { SelectedNode: { } selectedNode, TaskTable: { } table })
+        {
+            return false;
+        }
+
+        // Column headings are always visible, so only a row can need scrolling.
+        if (table.Columns.Any(column => ReferenceEquals(column.Node, selectedNode)))
+        {
+            return true;
+        }
+
+        // Rows outside the viewport have no controls, so the scroll must use the row index.
+        int rowIndex = table.Rows.ToList().FindIndex(row => row.Cells.Any(cell => ReferenceEquals(cell.Node, selectedNode)));
+        if (rowIndex < 0)
+        {
+            return false;
+        }
+
+        Rows.ScrollIntoView(rowIndex);
+        return true;
     }
 
     /// <summary>
@@ -86,7 +114,7 @@ public partial class ExecutionTaskTableView : UserControl
     /// </summary>
     private void RowTitle_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (sender is Control { DataContext: ExecutionTaskTableRow { Cells: [{ } node] } } &&
+        if (sender is Control { DataContext: ExecutionTaskTableRow { Cells: [{ Node: { } node }] } } &&
             e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
         {
             SelectNode(node);

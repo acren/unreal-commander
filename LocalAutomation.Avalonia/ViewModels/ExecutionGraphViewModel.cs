@@ -25,7 +25,7 @@ public sealed class ExecutionGraphViewModel : ViewModelBase
     private IReadOnlyList<RuntimeExecutionTask>? _sourceTasks;
     private ExecutionGraphProjection _projection = ExecutionGraphProjection.Empty;
     private ExecutionGraphLayoutResult _layoutResult = ExecutionGraphLayoutResult.Empty;
-    // Presents the same nodes as an indented table, so it is replaced whenever the nodes are rebuilt.
+    // Presents the same nodes as an indented table, so it is updated whenever the nodes are rebuilt.
     private ExecutionTaskTable _taskTable = ExecutionTaskTable.Empty;
     private ExecutionNodeViewModel? _selectedNode;
     private double _canvasWidth = ExecutionGraphLayoutSettings.NodeMinWidth;
@@ -320,7 +320,12 @@ public sealed class ExecutionGraphViewModel : ViewModelBase
         RebuildVisibleEdges();
 
         UpdateCanvasSize();
-        TaskTable = ExecutionTaskTable.Create(_projection, _nodesById);
+        // An unchanged table shape keeps its rows, so an open table view does not create all of its controls again.
+        ExecutionTaskTable taskTable = ExecutionTaskTable.Create(_projection, _nodesById);
+        if (!TaskTable.TryUpdateNodes(taskTable))
+        {
+            TaskTable = taskTable;
+        }
     }
 
     /// <summary>

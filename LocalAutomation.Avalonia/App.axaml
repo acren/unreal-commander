@@ -158,9 +158,6 @@
         <Style Selector="GridSplitter.resize-handle-vertical">
             <Setter Property="Background" Value="{DynamicResource GraphiteLineSubtleBrush}" />
         </Style>
-        <Style Selector="GridSplitter.resize-handle-horizontal">
-            <Setter Property="Background" Value="{DynamicResource GraphiteLineSubtleBrush}" />
-        </Style>
         <Style Selector="GridSplitter:pointerover">
             <Setter Property="Opacity" Value="1" />
             <Setter Property="Background" Value="{DynamicResource GraphiteActiveBackgroundBrush}" />
@@ -169,10 +166,10 @@
             <Setter Property="Opacity" Value="1" />
             <Setter Property="Background" Value="{DynamicResource GraphiteActiveBackgroundBrush}" />
         </Style>
-        <Style Selector="GridSplitter.resize-handle-vertical:pointerover, GridSplitter.resize-handle-horizontal:pointerover">
+        <Style Selector="GridSplitter.resize-handle-vertical:pointerover">
             <Setter Property="Background" Value="{DynamicResource GraphiteActiveBorderBrush}" />
         </Style>
-        <Style Selector="GridSplitter.resize-handle-vertical:pressed, GridSplitter.resize-handle-horizontal:pressed">
+        <Style Selector="GridSplitter.resize-handle-vertical:pressed">
             <Setter Property="Background" Value="{DynamicResource GraphiteActiveBorderBrush}" />
         </Style>
 
@@ -465,17 +462,6 @@
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="StrokeThickness" Value="1.2" />
             <Setter Property="Stroke" Value="{Binding $parent[RadioButton].Foreground}" />
-        </Style>
-        <Style Selector="TabStripItem">
-            <Setter Property="FontSize" Value="13" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="MinHeight" Value="32" />
-            <Setter Property="Padding" Value="0,0,0,4" />
-            <Setter Property="Margin" Value="0,0,24,0" />
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextMutedBrush}" />
-        </Style>
-        <Style Selector="TabStripItem:selected">
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteTextBrush}" />
         </Style>
         <Style Selector="Border.runtime-status-dot">
             <Setter Property="Background" Value="{DynamicResource GraphiteTextMutedBrush}" />

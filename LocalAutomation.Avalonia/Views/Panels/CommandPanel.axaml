@@ -4,19 +4,26 @@
              x:Class="LocalAutomation.Avalonia.Views.Panels.CommandPanel"
              x:DataType="vm:MainWindowViewModel">
     <!-- This panel isolates the command preview and its copy action. -->
-    <Grid ColumnDefinitions="*,Auto" Background="{DynamicResource GraphiteTerminalBrush}" MinHeight="0">
-        <ScrollViewer Padding="24,16"
-                      VerticalScrollBarVisibility="Auto"
-                      HorizontalScrollBarVisibility="Disabled">
+    <Border Background="{DynamicResource GraphiteTerminalBrush}"
+            BorderBrush="{DynamicResource GraphiteLineBrush}"
+            BorderThickness="0,1,0,0">
+        <!-- A dock layout measures the text with its final width, so the panel is tall enough for every wrapped line. -->
+        <DockPanel Margin="24,0">
+            <TextBlock DockPanel.Dock="Left"
+                       Text="Command"
+                       Classes="panel-title"
+                       VerticalAlignment="Top"
+                       Margin="0,16,16,0" />
+            <Button DockPanel.Dock="Right"
+                    Margin="16,8,0,8"
+                    VerticalAlignment="Top"
+                    Content="Copy"
+                    Click="CopyCommand_Click"
+                    IsEnabled="{Binding CanCopyCommand}" />
             <SelectableTextBlock Classes="mono"
+                                 Margin="0,14"
                                  Text="{Binding VisibleCommand}"
                                  TextWrapping="Wrap" />
-        </ScrollViewer>
-        <Button Grid.Column="1"
-                Margin="0,12,24,0"
-                VerticalAlignment="Top"
-                Content="Copy"
-                Click="CopyCommand_Click"
-                IsEnabled="{Binding CanCopyCommand}" />
-    </Grid>
+        </DockPanel>
+    </Border>
 </UserControl>
