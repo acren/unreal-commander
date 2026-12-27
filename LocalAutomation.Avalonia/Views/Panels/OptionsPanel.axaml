@@ -10,8 +10,7 @@
                                             MinimumItemWidth="300"
                                             MaxColumns="3"
                                             ColumnSpacing="40"
-                                            RowSpacing="32"
-                                            ViewportHorizontalPadding="0">
+                                            RowSpacing="32">
             <controls:ResponsiveMeasuredColumns.ItemTemplate>
                 <DataTemplate x:DataType="vm:OptionSetViewModel">
                     <controls:PropertyCard Title="{Binding Name}"

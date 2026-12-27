@@ -24,17 +24,4 @@ public sealed class ExtensionLoadResult
     /// Gets the human-readable startup errors collected while scanning bundled extensions.
     /// </summary>
     public List<string> Errors { get; } = new();
-
-    /// <summary>
-    /// Gets a concise startup summary suitable for a status banner or empty-state warning.
-    /// </summary>
-    public string CreateStartupMessage()
-    {
-        if (Errors.Count == 0 && Warnings.Count == 0)
-        {
-            return string.Empty;
-        }
-
-        return $"Loaded {Modules.Count} extension(s); {Warnings.Count} warning(s), {Errors.Count} error(s). See logs for details.";
-    }
 }

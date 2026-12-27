@@ -34,7 +34,9 @@ public static class ApplicationLogService
         }
 
         _isInitialized = true;
-        string launchLogFilePath = CreateLaunchLogFilePath();
+        // Clear old retained launch logs before this run adds its own file.
+        LoggingPaths.CleanupOldLaunchLogs(MaxLaunchLogFiles);
+        string launchLogFilePath = LoggingPaths.CreateLaunchLogFilePath();
         ProcessLoggingBootstrap.EnsureShellOutputsInitialized(
             loggerCategoryName: App.ShellIdentity.LoggerCategoryName,
             applicationLogSink: new ApplicationLogBufferSink(LogStream),
@@ -104,14 +106,4 @@ public static class ApplicationLogService
         ApplicationLogger.Logger.LogCritical(args.Exception, "Unobserved task exception.");
         args.SetObserved();
     }
-
-    /// <summary>
-    /// Creates the next launch-log file path after clearing old retained launch logs.
-    /// </summary>
-    private static string CreateLaunchLogFilePath()
-    {
-        LoggingPaths.CleanupOldLaunchLogs(MaxLaunchLogFiles);
-        return LoggingPaths.CreateLaunchLogFilePath();
-    }
-
 }

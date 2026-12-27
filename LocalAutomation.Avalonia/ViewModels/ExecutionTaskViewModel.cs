@@ -72,11 +72,6 @@ public sealed class ExecutionTaskViewModel : ViewModelBase, IDisposable
     public RuntimeExecutionTaskOutcome? Outcome => Task.Outcome;
 
     /// <summary>
-    /// Gets the combined display status rendered by Avalonia surfaces.
-    /// </summary>
-    public ExecutionTaskDisplayStatus Status => DisplayStatus;
-
-    /// <summary>
     /// Gets the primary semantic status rendered by the UI, falling back to lifecycle state while no semantic outcome is
     /// known yet.
     /// </summary>
@@ -92,14 +87,7 @@ public sealed class ExecutionTaskViewModel : ViewModelBase, IDisposable
     /// </summary>
     public bool SetMetrics(RuntimeExecutionTaskMetrics metrics)
     {
-        if (_metrics.Equals(metrics))
-        {
-            return false;
-        }
-
-        _metrics = metrics;
-        RaisePropertyChanged(nameof(Metrics));
-        return true;
+        return SetProperty(ref _metrics, metrics, nameof(Metrics));
     }
 
     /// <summary>
@@ -131,33 +119,28 @@ public sealed class ExecutionTaskViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// Applies the relevant property notifications for one task-state change.
+    /// Applies the relevant property notifications for one task-state change. A blank name means that every property
+    /// changed.
     /// </summary>
     private void RaiseTaskProperties(string? propertyName)
     {
-        if (string.IsNullOrWhiteSpace(propertyName))
+        bool allChanged = string.IsNullOrWhiteSpace(propertyName);
+        bool stateChanged = allChanged || propertyName == nameof(RuntimeExecutionTask.State);
+        bool outcomeChanged = allChanged || propertyName == nameof(RuntimeExecutionTask.Outcome);
+        if (stateChanged)
         {
             RaisePropertyChanged(nameof(State));
-            RaisePropertyChanged(nameof(Outcome));
-            RaisePropertyChanged(nameof(Status));
-            RaisePropertyChanged(nameof(DisplayStatus));
-            return;
         }
 
-        if (string.Equals(propertyName, nameof(RuntimeExecutionTask.State), StringComparison.Ordinal))
-        {
-            RaisePropertyChanged(nameof(State));
-            RaisePropertyChanged(nameof(Status));
-            RaisePropertyChanged(nameof(DisplayStatus));
-            return;
-        }
-
-        if (string.Equals(propertyName, nameof(RuntimeExecutionTask.Outcome), StringComparison.Ordinal))
+        if (outcomeChanged)
         {
             RaisePropertyChanged(nameof(Outcome));
-            RaisePropertyChanged(nameof(Status));
+        }
+
+        // The display status combines the lifecycle state and the outcome.
+        if (stateChanged || outcomeChanged)
+        {
             RaisePropertyChanged(nameof(DisplayStatus));
-            return;
         }
     }
 }

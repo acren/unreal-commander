@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.CompilerServices;
 
 namespace LocalAutomation.Avalonia.Bootstrap;
 
@@ -37,15 +38,15 @@ public sealed class ShellIdentity
         string defaultOutputRootPath,
         string defaultTempRootPath)
     {
-        ApplicationName = Validate(applicationName, nameof(applicationName));
-        WindowTitle = Validate(windowTitle, nameof(windowTitle));
-        DataFolderName = Validate(dataFolderName, nameof(dataFolderName));
-        TargetSettingsFileName = Validate(targetSettingsFileName, nameof(targetSettingsFileName));
-        SessionFileName = Validate(sessionFileName, nameof(sessionFileName));
-        LaunchLogFilePrefix = Validate(launchLogFilePrefix, nameof(launchLogFilePrefix));
-        LoggerCategoryName = Validate(loggerCategoryName, nameof(loggerCategoryName));
-        DefaultOutputRootPath = Validate(defaultOutputRootPath, nameof(defaultOutputRootPath));
-        DefaultTempRootPath = Validate(defaultTempRootPath, nameof(defaultTempRootPath));
+        ApplicationName = Validate(applicationName);
+        WindowTitle = Validate(windowTitle);
+        DataFolderName = Validate(dataFolderName);
+        TargetSettingsFileName = Validate(targetSettingsFileName);
+        SessionFileName = Validate(sessionFileName);
+        LaunchLogFilePrefix = Validate(launchLogFilePrefix);
+        LoggerCategoryName = Validate(loggerCategoryName);
+        DefaultOutputRootPath = Validate(defaultOutputRootPath);
+        DefaultTempRootPath = Validate(defaultTempRootPath);
     }
 
     /// <summary>
@@ -94,9 +95,10 @@ public sealed class ShellIdentity
     public string DefaultTempRootPath { get; }
 
     /// <summary>
-    /// Rejects empty launcher identity values so a host never partially configures the shared shell.
+    /// Rejects empty launcher identity values so a host never partially configures the shared shell. The compiler supplies
+    /// the name of the validated constructor parameter for the exception.
     /// </summary>
-    private static string Validate(string value, string parameterName)
+    private static string Validate(string value, [CallerArgumentExpression(nameof(value))] string? parameterName = null)
     {
         return string.IsNullOrWhiteSpace(value)
             ? throw new ArgumentException("Shell identity values must not be empty.", parameterName)

@@ -24,12 +24,14 @@ public sealed class SettingsViewModel : ViewModelBase, IDisposable
     public SettingsViewModel(ApplicationSettingsService applicationSettingsService, PersistedSettingsBatchSaver settingsBatchSaver)
     {
         _applicationSettingsService = applicationSettingsService ?? throw new ArgumentNullException(nameof(applicationSettingsService));
-        settingsBatchSaver = settingsBatchSaver ?? throw new ArgumentNullException(nameof(settingsBatchSaver));
+        ArgumentNullException.ThrowIfNull(settingsBatchSaver);
+
+        // Background save failures go to the shared application log so settings persistence issues remain visible.
         _settingsSaver = new DebouncedBackgroundSaver<PersistedSettingsWriteBatch>(
             debounceDelay: SaveDebounceDelay,
             saveState: settingsBatchSaver.Save,
             mergeStates: static (earlier, later) => earlier.Merge(later),
-            handleSaveException: HandleSaveException);
+            handleSaveException: static exception => ApplicationLogService.LogError(exception, "Failed to save global application settings."));
         _applicationSettingsService.Settings.PropertyChanged += HandleApplicationSettingsChanged;
     }
 
@@ -78,13 +80,5 @@ public sealed class SettingsViewModel : ViewModelBase, IDisposable
         // Capture a detached persisted-value batch immediately so the background saver never touches the live settings
         // object after the UI continues processing.
         _settingsSaver.RequestSave(_applicationSettingsService.Capture());
-    }
-
-    /// <summary>
-    /// Logs background save failures into the shared application log so settings persistence issues remain visible.
-    /// </summary>
-    private static void HandleSaveException(Exception exception)
-    {
-        ApplicationLogService.LogError(exception, "Failed to save global application settings.");
     }
 }

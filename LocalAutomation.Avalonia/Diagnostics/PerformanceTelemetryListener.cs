@@ -16,7 +16,9 @@ namespace LocalAutomation.Avalonia.Diagnostics;
 public static class PerformanceTelemetryListener
 {
     private static readonly object Sync = new();
-    private static readonly ConcurrentDictionary<string, ActivitySummary> Summaries = new();
+    /* Holds the stopped activities of each trace until its root stops. Instrumentation never changes a scope after it stops,
+       so the runtime activities themselves are the final timing data. */
+    private static readonly ConcurrentDictionary<ActivityTraceId, List<Activity>> ActivitiesByTrace = new();
     private static ActivityListener? _listener;
     private static bool _enabled;
     private static bool _isStarted;
@@ -34,12 +36,7 @@ public static class PerformanceTelemetryListener
             _minimumDuration = minimumDuration ?? TimeSpan.Zero;
             _minimumVisibleScopeDuration = minimumVisibleScopeDuration ?? TimeSpan.Zero;
 
-            if (_isStarted)
-            {
-                return;
-            }
-
-            if (!enabled)
+            if (_isStarted || !enabled)
             {
                 return;
             }
@@ -67,47 +64,35 @@ public static class PerformanceTelemetryListener
             return;
         }
 
-        string traceId = activity.TraceId.ToString();
-        ActivitySummary summary = Summaries.GetOrAdd(traceId, _ => new ActivitySummary());
-        summary.Add(activity);
+        ActivitiesByTrace.GetOrAdd(activity.TraceId, _ => new List<Activity>()).Add(activity);
 
         // Any top-level activity is a complete telemetry tree, so avoid baking in knowledge of a specific workflow name.
-        if (activity.Parent != null)
+        if (activity.Parent == null &&
+            ActivitiesByTrace.TryRemove(activity.TraceId, out List<Activity>? completedActivities) &&
+            activity.Duration >= _minimumDuration)
         {
-            return;
-        }
-
-        if (Summaries.TryRemove(traceId, out ActivitySummary? completedSummary))
-        {
-            if (activity.Duration < _minimumDuration)
-            {
-                return;
-            }
-
-            LogSummary(activity, completedSummary);
+            LogSummary(activity, completedActivities);
         }
     }
 
     /// <summary>
     /// Writes one readable timing tree to the shared application logger.
     /// </summary>
-    private static void LogSummary(Activity rootActivity, ActivitySummary summary)
+    private static void LogSummary(Activity rootActivity, List<Activity> activities)
     {
         try
         {
-            RecordedActivity recordedRoot = summary.Activities.Single(activity => activity.SpanId == rootActivity.SpanId);
-            Dictionary<ActivitySpanId, List<RecordedActivity>> childrenByParent = summary.Activities
+            ILookup<ActivitySpanId, Activity> childrenByParent = activities
                 .OrderBy(activity => activity.StartTimeUtc)
                 .ThenBy(activity => activity.OperationName, StringComparer.Ordinal)
-                .GroupBy(activity => activity.ParentSpanId)
-                .ToDictionary(group => group.Key, group => group.ToList());
+                .ToLookup(activity => activity.ParentSpanId);
 
             List<string> lines = new();
-            lines.Add(BuildRootLine(recordedRoot));
+            lines.Add($"PerformanceTelemetry {rootActivity.OperationName}{FormatTags(rootActivity)} {FormatMilliseconds(rootActivity.Duration)} ms");
 
-            foreach (RecordedActivity child in GetChildren(childrenByParent, rootActivity.SpanId))
+            foreach (Activity child in childrenByParent[rootActivity.SpanId])
             {
-                AppendActivity(lines, childrenByParent, child, recordedRoot.StartTimeUtc, depth: 1);
+                AppendActivity(lines, childrenByParent, child, rootActivity.StartTimeUtc, depth: 1);
             }
 
             ApplicationLogger.Logger.LogInformation(string.Join(Environment.NewLine, lines));
@@ -120,17 +105,17 @@ public static class PerformanceTelemetryListener
     /// <summary>
     /// Appends one activity and its nested children using an indented, readable tree format.
     /// </summary>
-    private static void AppendActivity(List<string> lines, IReadOnlyDictionary<ActivitySpanId, List<RecordedActivity>> childrenByParent, RecordedActivity activity, DateTime rootStartTimeUtc, int depth)
+    private static void AppendActivity(List<string> lines, ILookup<ActivitySpanId, Activity> childrenByParent, Activity activity, DateTime rootStartTimeUtc, int depth)
     {
         /* Collapse short nested scopes before formatting so the logged tree only expands branches that clear the
            configured per-scope visibility threshold. */
-        if (ShouldCollapseNestedScope(activity))
+        if (activity.Duration < _minimumVisibleScopeDuration)
         {
             return;
         }
 
         string indent = new(' ', depth * 2);
-        IReadOnlyList<RecordedActivity> children = GetChildren(childrenByParent, activity.SpanId);
+        IEnumerable<Activity> children = childrenByParent[activity.SpanId];
         TimeSpan startOffset = activity.StartTimeUtc - rootStartTimeUtc;
         if (startOffset < TimeSpan.Zero)
         {
@@ -138,152 +123,62 @@ public static class PerformanceTelemetryListener
         }
 
         TimeSpan exclusiveDuration = CalculateExclusiveDuration(activity, children);
-        string tags = FormatTags(activity);
-        string line = $"{indent}+{FormatMilliseconds(startOffset)} ms total={FormatMilliseconds(activity.Duration)} ms self={FormatMilliseconds(exclusiveDuration)} ms {activity.OperationName}";
-        if (!string.IsNullOrEmpty(tags))
-        {
-            line += " " + tags;
-        }
+        lines.Add($"{indent}+{FormatMilliseconds(startOffset)} ms total={FormatMilliseconds(activity.Duration)} ms self={FormatMilliseconds(exclusiveDuration)} ms {activity.OperationName}{FormatTags(activity)}");
 
-        lines.Add(line);
-
-        foreach (RecordedActivity child in children)
+        foreach (Activity child in children)
         {
             AppendActivity(lines, childrenByParent, child, rootStartTimeUtc, depth + 1);
         }
     }
 
     /// <summary>
-    /// Builds the one-line root summary that identifies the traced workflow before the nested timing tree.
+    /// Computes true exclusive time for one activity by subtracting the merged coverage of its direct child spans. The
+    /// children must be sorted by start time.
     /// </summary>
-    private static string BuildRootLine(RecordedActivity rootActivity)
+    private static TimeSpan CalculateExclusiveDuration(Activity activity, IEnumerable<Activity> children)
     {
-        List<string> parts =
-        [
-            "PerformanceTelemetry",
-            rootActivity.OperationName
-        ];
-
-        string tags = FormatTags(rootActivity);
-        if (!string.IsNullOrEmpty(tags))
+        // Children can overlap or outlive the activity, so count only the part between the covered time and its end.
+        DateTime endTimeUtc = activity.StartTimeUtc + activity.Duration;
+        DateTime coveredUntilUtc = activity.StartTimeUtc;
+        TimeSpan exclusiveDuration = activity.Duration;
+        foreach (Activity child in children)
         {
-            parts.Add(tags);
-        }
-
-        parts.Add($"{FormatMilliseconds(rootActivity.Duration)} ms");
-        return string.Join(" ", parts);
-    }
-
-    /// <summary>
-    /// Returns the already-ordered child activities for one parent span id.
-    /// </summary>
-    private static IReadOnlyList<RecordedActivity> GetChildren(IReadOnlyDictionary<ActivitySpanId, List<RecordedActivity>> childrenByParent, ActivitySpanId parentSpanId)
-    {
-        return childrenByParent.TryGetValue(parentSpanId, out List<RecordedActivity>? children)
-            ? children
-            : Array.Empty<RecordedActivity>();
-    }
-
-    /// <summary>
-    /// Returns whether one nested scope should be omitted from the logged tree because it did not reach the configured
-    /// per-scope duration threshold.
-    /// </summary>
-    private static bool ShouldCollapseNestedScope(RecordedActivity activity)
-    {
-        return _minimumVisibleScopeDuration > TimeSpan.Zero && activity.Duration < _minimumVisibleScopeDuration;
-    }
-
-    /// <summary>
-    /// Computes true exclusive time for one activity by subtracting the merged coverage of its direct child spans.
-    /// </summary>
-    private static TimeSpan CalculateExclusiveDuration(RecordedActivity activity, IReadOnlyList<RecordedActivity> children)
-    {
-        if (children.Count == 0)
-        {
-            return activity.Duration;
-        }
-
-        long activityStartTicks = activity.StartTimeUtc.Ticks;
-        long activityEndTicks = activityStartTicks + activity.Duration.Ticks;
-        List<(long StartTicks, long EndTicks)> childIntervals = new(children.Count);
-        foreach (RecordedActivity child in children)
-        {
-            long childStartTicks = Math.Max(activityStartTicks, child.StartTimeUtc.Ticks);
-            long childEndTicks = Math.Min(activityEndTicks, child.StartTimeUtc.Ticks + child.Duration.Ticks);
-            if (childEndTicks > childStartTicks)
+            DateTime childStartTimeUtc = child.StartTimeUtc > coveredUntilUtc ? child.StartTimeUtc : coveredUntilUtc;
+            DateTime childEndTimeUtc = child.StartTimeUtc + child.Duration;
+            if (childEndTimeUtc > endTimeUtc)
             {
-                childIntervals.Add((childStartTicks, childEndTicks));
+                childEndTimeUtc = endTimeUtc;
+            }
+
+            if (childEndTimeUtc > childStartTimeUtc)
+            {
+                exclusiveDuration -= childEndTimeUtc - childStartTimeUtc;
+                coveredUntilUtc = childEndTimeUtc;
             }
         }
 
-        if (childIntervals.Count == 0)
-        {
-            return activity.Duration;
-        }
-
-        childIntervals.Sort((left, right) => left.StartTicks.CompareTo(right.StartTicks));
-        long coveredTicks = 0;
-        long currentStartTicks = childIntervals[0].StartTicks;
-        long currentEndTicks = childIntervals[0].EndTicks;
-        for (int i = 1; i < childIntervals.Count; i++)
-        {
-            (long nextStartTicks, long nextEndTicks) = childIntervals[i];
-            if (nextStartTicks <= currentEndTicks)
-            {
-                currentEndTicks = Math.Max(currentEndTicks, nextEndTicks);
-                continue;
-            }
-
-            coveredTicks += currentEndTicks - currentStartTicks;
-            currentStartTicks = nextStartTicks;
-            currentEndTicks = nextEndTicks;
-        }
-
-        coveredTicks += currentEndTicks - currentStartTicks;
-        long exclusiveTicks = Math.Max(0, activity.Duration.Ticks - coveredTicks);
-        return TimeSpan.FromTicks(exclusiveTicks);
+        return exclusiveDuration;
     }
 
     /// <summary>
-    /// Formats the stored tag snapshot into a stable, readable key-value sequence.
+    /// Formats the activity tags into a stable, readable key-value sequence. A space precedes each tag, and tags without a
+    /// value are omitted.
     /// </summary>
-    private static string FormatTags(RecordedActivity activity, params string[] excludedKeys)
+    private static string FormatTags(Activity activity)
     {
-        HashSet<string> excluded = excludedKeys.Length == 0
-            ? []
-            : new HashSet<string>(excludedKeys, StringComparer.Ordinal);
-
-        List<string> parts = new();
-        foreach (KeyValuePair<string, object?> tag in activity.Tags)
-        {
-            if (excluded.Contains(tag.Key))
-            {
-                continue;
-            }
-
-            string formattedValue = FormatTagValue(tag.Key, tag.Value);
-            if (string.IsNullOrWhiteSpace(formattedValue))
-            {
-                continue;
-            }
-
-            parts.Add($"{tag.Key}={formattedValue}");
-        }
-
-        return string.Join(" ", parts);
+        return string.Concat(activity.TagObjects
+            .Select(tag => (tag.Key, Value: FormatTagValue(tag.Key, tag.Value)))
+            .Where(tag => !string.IsNullOrWhiteSpace(tag.Value))
+            .Select(tag => $" {tag.Key}={tag.Value}"));
     }
 
     /// <summary>
-    /// Formats one tag value for display, shortening path-like values and quoting values that contain whitespace.
+    /// Formats one tag value for display as trimmed invariant text, shortening path-like values and quoting values that
+    /// contain whitespace.
     /// </summary>
     private static string FormatTagValue(string key, object? value)
     {
-        string formattedValue = FormatRawTagValue(value);
-        if (formattedValue.Length == 0)
-        {
-            return formattedValue;
-        }
-
+        string formattedValue = Convert.ToString(value, CultureInfo.InvariantCulture)?.Replace(Environment.NewLine, " ").Trim() ?? string.Empty;
         if (key.EndsWith(".path", StringComparison.Ordinal))
         {
             formattedValue = ShortenPath(formattedValue);
@@ -292,20 +187,6 @@ public static class PerformanceTelemetryListener
         return RequiresQuotes(formattedValue)
             ? $"\"{formattedValue.Replace("\"", "'")}\""
             : formattedValue;
-    }
-
-    /// <summary>
-    /// Converts one raw tag value into a trimmed invariant string.
-    /// </summary>
-    private static string FormatRawTagValue(object? value)
-    {
-        return value switch
-        {
-            null => string.Empty,
-            string text => text.Replace(Environment.NewLine, " ").Trim(),
-            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture)?.Replace(Environment.NewLine, " ").Trim() ?? string.Empty,
-            _ => value.ToString()?.Replace(Environment.NewLine, " ").Trim() ?? string.Empty
-        };
     }
 
     /// <summary>
@@ -322,7 +203,7 @@ public static class PerformanceTelemetryListener
             return path;
         }
 
-        return $"...\\{string.Join('\\', segments.Skip(segments.Length - 2))}";
+        return $"...\\{string.Join('\\', segments[^2..])}";
     }
 
     /// <summary>
@@ -339,75 +220,5 @@ public static class PerformanceTelemetryListener
     private static string FormatMilliseconds(TimeSpan duration)
     {
         return duration.TotalMilliseconds.ToString("0", CultureInfo.InvariantCulture);
-    }
-
-    /// <summary>
-    /// Stores the activities captured for one traced telemetry root.
-    /// </summary>
-    private sealed class ActivitySummary
-    {
-        /// <summary>
-        /// Gets the captured activity list for one trace.
-        /// </summary>
-        public List<RecordedActivity> Activities { get; } = new();
-
-        /// <summary>
-        /// Adds one completed activity snapshot to the summary.
-        /// </summary>
-        public void Add(Activity activity)
-        {
-            Activities.Add(new RecordedActivity(activity));
-        }
-    }
-
-    /// <summary>
-    /// Stores the small immutable subset of activity data needed to build the final timing tree after the runtime
-    /// Activity instance has been stopped and returned to the listener.
-    /// </summary>
-    private sealed class RecordedActivity
-    {
-        /// <summary>
-        /// Captures the completed activity's identifying and timing information.
-        /// </summary>
-        public RecordedActivity(Activity activity)
-        {
-            OperationName = activity.OperationName;
-            StartTimeUtc = activity.StartTimeUtc;
-            Duration = activity.Duration;
-            SpanId = activity.SpanId;
-            ParentSpanId = activity.ParentSpanId;
-            Tags = activity.TagObjects.ToArray();
-        }
-
-        /// <summary>
-        /// Gets the activity operation name.
-        /// </summary>
-        public string OperationName { get; }
-
-        /// <summary>
-        /// Gets when the activity started.
-        /// </summary>
-        public DateTime StartTimeUtc { get; }
-
-        /// <summary>
-        /// Gets the completed activity duration.
-        /// </summary>
-        public TimeSpan Duration { get; }
-
-        /// <summary>
-        /// Gets the span id used to connect this node to its children.
-        /// </summary>
-        public ActivitySpanId SpanId { get; }
-
-        /// <summary>
-        /// Gets the parent span id used to locate the parent node.
-        /// </summary>
-        public ActivitySpanId ParentSpanId { get; }
-
-        /// <summary>
-        /// Gets the raw tag snapshot captured from the stopped activity.
-        /// </summary>
-        public IReadOnlyList<KeyValuePair<string, object?>> Tags { get; }
-
     }
 }

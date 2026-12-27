@@ -29,7 +29,7 @@ public partial class MainContentPanel : UserControl
     {
         if (sender is Control { DataContext: TargetContextActionViewModel action })
         {
-            ViewModel.Target.ExecuteTargetAction(action);
+            action.Execute();
         }
     }
 

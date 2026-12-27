@@ -59,29 +59,17 @@ public static class ExecutionTaskStatusDisplay
     }
 
     /// <summary>
-    /// Returns the short user-facing label shown for a display status in task lists and graph surfaces.
+    /// Returns the short user-facing label shown for a display status in task lists and graph surfaces. The name of the
+    /// enum value is the label when the status has no special text, so a rename of a value changes its label.
     /// </summary>
     public static string GetLabel(ExecutionTaskDisplayStatus status)
     {
         return status switch
         {
             ExecutionTaskDisplayStatus.Completed => "Done",
-            ExecutionTaskDisplayStatus.Queued => "Queued",
             ExecutionTaskDisplayStatus.AwaitingDependency => "Awaiting task",
             ExecutionTaskDisplayStatus.AwaitingLock => "Awaiting lock",
-            ExecutionTaskDisplayStatus.Running => "Running",
-            ExecutionTaskDisplayStatus.Failed => "Failed",
-            ExecutionTaskDisplayStatus.Skipped => "Skipped",
-            ExecutionTaskDisplayStatus.Disabled => "Disabled",
-            ExecutionTaskDisplayStatus.Cancelled => "Cancelled",
-            ExecutionTaskDisplayStatus.Interrupted => "Interrupted",
-            ExecutionTaskDisplayStatus.Planned => "Planned",
             _ => status.ToString()
         };
-    }
-
-    public static string GetUpperLabel(ExecutionTaskDisplayStatus status)
-    {
-        return GetLabel(status).ToUpperInvariant();
     }
 }

@@ -5,7 +5,6 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
-using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using LocalAutomation.Avalonia.Controls;
 using LocalAutomation.Avalonia.ViewModels;
@@ -19,20 +18,10 @@ namespace LocalAutomation.Avalonia.Views.Panels;
 /// </summary>
 public partial class ExecutionWorkspacePanel : UserControl
 {
-    private readonly ExecutionGraphNodeContextMenuController _graphNodeContextMenuController;
-    // Applies graph-owned viewport framing after successful log task navigation.
-    private ExecutionGraphCanvas _executionGraphCanvas = null!;
-    // Reveals the selected task after successful log task navigation while the table is shown.
-    private ExecutionTaskTableView _taskTable = null!;
-    // Moves with the visible area of a scrolling page, together with the table headings.
-    private StackPanel _viewSwitch = null!;
-    private Border? _graphHost;
-    private GridSplitter? _graphLogSplitter;
-    private Border? _logHost;
     // Holds only the row targeted by the active log context request.
     private LogEntryViewModel? _contextLogEntry;
     // Provides direct access to the task action whose availability follows the targeted row.
-    private MenuItem _goToTaskMenuItem = null!;
+    private readonly MenuItem _goToTaskMenuItem;
     private ExecutionWorkspaceViewModel? _observedViewModel;
 
     /// <summary>
@@ -40,11 +29,20 @@ public partial class ExecutionWorkspacePanel : UserControl
     /// </summary>
     public ExecutionWorkspacePanel()
     {
-        _graphNodeContextMenuController = new ExecutionGraphNodeContextMenuController(
+        InitializeComponent();
+
+        // Both task views share one controller, so the same task offers the same context actions in each view.
+        ExecutionGraphNodeContextMenuController nodeContextMenuController = new(
             getClipboard: () => TopLevel.GetTopLevel(this)?.Clipboard,
             setStatus: message => ViewModel.SetStatus(message),
             getCurrentSessionLog: () => ViewModel.SelectedRuntimeTab?.Session?.Logs);
-        InitializeComponent();
+        ExecutionGraphCanvas.SetNodeContextMenuController(nodeContextMenuController);
+        TaskTable.SetNodeContextMenuController(nodeContextMenuController);
+        GraphHost.EffectiveViewportChanged += HandleGraphHostEffectiveViewportChanged;
+
+        // The action has no name in the markup, so its position as the first menu item identifies it.
+        _goToTaskMenuItem = LogHost.ContextMenu?.Items.OfType<MenuItem>().FirstOrDefault()
+            ?? throw new InvalidOperationException($"{nameof(ExecutionWorkspacePanel)} requires the Go to task context action.");
         AddHandler(ExecutionMetricsStrip.WarningFilterClickedEvent, HandleWarningFilterClicked);
         AddHandler(ExecutionMetricsStrip.ErrorFilterClickedEvent, HandleErrorFilterClicked);
         DataContextChanged += HandleDataContextChanged;
@@ -92,8 +90,8 @@ public partial class ExecutionWorkspacePanel : UserControl
 
         // Each task view reveals the selected task from its own layout state.
         bool isTaskVisible = ViewModel.IsGraphViewSelected
-            ? _executionGraphCanvas.TryFrameSelectedNode()
-            : _taskTable.TryScrollToSelectedTask();
+            ? ExecutionGraphCanvas.TryFrameSelectedNode()
+            : TaskTable.TryScrollToSelectedTask();
         if (!isTaskVisible)
         {
             ViewModel.SetStatus("The task view is unavailable.");
@@ -134,26 +132,8 @@ public partial class ExecutionWorkspacePanel : UserControl
             return;
         }
 
-        if (sourceControl.DataContext is ExecutionNodeViewModel graphNode)
-        {
-            if (toggleWarningFilter)
-            {
-                viewModel.ToggleGraphNodeWarningLogFilter(graphNode);
-            }
-            else
-            {
-                viewModel.ToggleGraphNodeErrorLogFilter(graphNode);
-            }
-        }
-        else if (toggleWarningFilter)
-        {
-            viewModel.ToggleSelectedRuntimeWarningLogFilter();
-        }
-        else
-        {
-            viewModel.ToggleSelectedRuntimeErrorLogFilter();
-        }
-
+        // The header badge has no graph node, so its click keeps the current log scope.
+        viewModel.ToggleRuntimeSeverityFilter(sourceControl.DataContext as ExecutionNodeViewModel, toggleWarningFilter);
         e.Handled = true;
     }
 
@@ -181,7 +161,7 @@ public partial class ExecutionWorkspacePanel : UserControl
     /// </summary>
     private void HandleViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        /* Workspace layout is a pure function of the selected tab's presentation profile. Log-entry churn and log-source
+        /* Workspace layout is a pure function of the selected tab's kind. Log-entry churn and log-source
            switches update the mounted LogViewer directly through binding and do not change whether the shared hosts are
            in graph-only, log-only, or split mode. */
         if (string.IsNullOrWhiteSpace(e.PropertyName) ||
@@ -200,12 +180,6 @@ public partial class ExecutionWorkspacePanel : UserControl
     private void UpdateWorkspaceLayout()
     {
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionWorkspacePanel.UpdateWorkspaceLayout");
-        if (_graphHost == null || _graphLogSplitter == null || _logHost == null)
-        {
-            activity.SetTag("layout.skipped", "MissingHosts");
-            return;
-        }
-
         RuntimeWorkspaceTabViewModel? selectedTab = (DataContext as ExecutionWorkspaceViewModel)?.SelectedRuntimeTab;
         bool showsGraph = selectedTab?.ShowsGraph == true;
         bool showsLog = selectedTab?.ShowsLog == true;
@@ -216,18 +190,16 @@ public partial class ExecutionWorkspacePanel : UserControl
             .SetTag("shows.log", showsLog)
             .SetTag("uses.split_workspace", usesSplitWorkspace);
 
-        _graphHost.IsVisible = showsGraph;
-        Grid.SetColumn(_graphHost, 0);
-        Grid.SetColumnSpan(_graphHost, usesSplitWorkspace ? 1 : 3);
-        _graphHost.BorderThickness = new Thickness(0);
+        GraphHost.IsVisible = showsGraph;
+        Grid.SetColumnSpan(GraphHost, usesSplitWorkspace ? 1 : 3);
 
         /* The splitter exists only for the true split workspace. Full-width modes keep the single surviving host clean
            and uninterrupted instead of leaving behind an inert divider gutter. */
-        _graphLogSplitter.IsVisible = usesSplitWorkspace;
+        GraphLogSplitter.IsVisible = usesSplitWorkspace;
 
-        _logHost.IsVisible = showsLog;
-        Grid.SetColumn(_logHost, usesSplitWorkspace ? 2 : 0);
-        Grid.SetColumnSpan(_logHost, usesSplitWorkspace ? 1 : 3);
+        LogHost.IsVisible = showsLog;
+        Grid.SetColumn(LogHost, usesSplitWorkspace ? 2 : 0);
+        Grid.SetColumnSpan(LogHost, usesSplitWorkspace ? 1 : 3);
     }
 
     /// <summary>
@@ -239,32 +211,7 @@ public partial class ExecutionWorkspacePanel : UserControl
         // Stop at the last row, so the headings leave the page together with the table.
         double maximumOffset = Math.Max(0, ((Control)sender!).Bounds.Height - ExecutionTaskTableView.HeadingHeight);
         TranslateTransform offset = new(0, Math.Clamp(e.EffectiveViewport.Y, 0, maximumOffset));
-        _viewSwitch.RenderTransform = offset;
-        _taskTable.SetHeadingTransform(offset);
+        ViewSwitch.RenderTransform = offset;
+        TaskTable.SetHeadingTransform(offset);
     }
-
-    /// <summary>
-    /// Loads the compiled Avalonia markup for the execution workspace panel.
-    /// </summary>
-    private void InitializeComponent()
-    {
-        AvaloniaXamlLoader.Load(this);
-        _executionGraphCanvas = this.FindControl<ExecutionGraphCanvas>("ExecutionGraphCanvas")
-            ?? throw new InvalidOperationException($"{nameof(ExecutionWorkspacePanel)} requires the ExecutionGraphCanvas control.");
-        _executionGraphCanvas.SetNodeContextMenuController(_graphNodeContextMenuController);
-        _taskTable = this.FindControl<ExecutionTaskTableView>("TaskTable")
-            ?? throw new InvalidOperationException($"{nameof(ExecutionWorkspacePanel)} requires the TaskTable control.");
-        _taskTable.SetNodeContextMenuController(_graphNodeContextMenuController);
-        _viewSwitch = this.FindControl<StackPanel>("ViewSwitch")
-            ?? throw new InvalidOperationException($"{nameof(ExecutionWorkspacePanel)} requires the ViewSwitch control.");
-        _graphHost = this.FindControl<Border>("GraphHost")
-            ?? throw new InvalidOperationException($"{nameof(ExecutionWorkspacePanel)} requires the GraphHost control.");
-        _graphHost.EffectiveViewportChanged += HandleGraphHostEffectiveViewportChanged;
-        _graphLogSplitter = this.FindControl<GridSplitter>("GraphLogSplitter");
-        _logHost = this.FindControl<Border>("LogHost")
-            ?? throw new InvalidOperationException($"{nameof(ExecutionWorkspacePanel)} requires the LogHost control.");
-        _goToTaskMenuItem = _logHost.ContextMenu?.Items.OfType<MenuItem>().FirstOrDefault()
-            ?? throw new InvalidOperationException($"{nameof(ExecutionWorkspacePanel)} requires the Go to task context action.");
-    }
-
 }

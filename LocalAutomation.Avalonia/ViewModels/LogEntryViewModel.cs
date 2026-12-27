@@ -11,21 +11,13 @@ namespace LocalAutomation.Avalonia.ViewModels;
 public sealed class LogEntryViewModel
 {
     /// <summary>
-    /// Creates a UI log entry from the formatted message and severity.
-    /// </summary>
-    public LogEntryViewModel(string message, LogLevel verbosity, DateTimeOffset? timestamp = null)
-    {
-        Message = message;
-        Verbosity = verbosity;
-        Timestamp = timestamp ?? DateTimeOffset.Now;
-    }
-
-    /// <summary>
     /// Creates a UI log entry by projecting one raw Serilog event at the Avalonia edge.
     /// </summary>
     public LogEntryViewModel(LogEvent logEvent)
-        : this(RenderMessage(logEvent), LogLevelInterop.ToMicrosoftLogLevel(logEvent.Level), logEvent.Timestamp)
     {
+        Message = RenderMessage(logEvent);
+        Verbosity = LogLevelInterop.ToMicrosoftLogLevel(logEvent.Level);
+        Timestamp = logEvent.Timestamp;
         ExecutionTaskId = ExecutionSessionLog.TryGetTaskId(logEvent, out ExecutionTaskId taskId)
             ? taskId
             : null;
@@ -42,7 +34,7 @@ public sealed class LogEntryViewModel
     public string Message { get; }
 
     /// <summary>
-    /// Gets the local timestamp captured when the log line was added to the UI.
+    /// Gets the time at which the source event was logged.
     /// </summary>
     public DateTimeOffset Timestamp { get; }
 

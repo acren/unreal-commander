@@ -133,21 +133,9 @@ public static class BundledExtensionLoader
         }
         catch (ReflectionTypeLoadException ex)
         {
-            string[] errors = ex.LoaderExceptions
-                .Where(exception => exception != null)
-                .Select(exception => exception!.Message)
-                .ToArray();
-
-            return (GetNonNullTypes(ex.Types), errors);
+            // Both arrays can contain null entries, which OfType removes.
+            return (ex.Types.OfType<Type>().ToArray(), ex.LoaderExceptions.OfType<Exception>().Select(exception => exception.Message).ToArray());
         }
-    }
-
-    /// <summary>
-    /// Casts reflection-loaded types to a non-null array after null entries have already been filtered out.
-    /// </summary>
-    private static Type[] GetNonNullTypes(Type?[] types)
-    {
-        return Array.FindAll(types, type => type != null).Cast<Type>().ToArray();
     }
 
     /// <summary>

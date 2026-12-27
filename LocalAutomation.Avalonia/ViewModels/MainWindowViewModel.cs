@@ -31,6 +31,10 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         ApplyingOperationState = 8
     }
 
+    // Parameter notifications in these states come from a rebuild of the selection, not from a user edit.
+    private const SelectionTransitionState ParameterRebuildStates =
+        SelectionTransitionState.RestoringSession | SelectionTransitionState.ApplyingTargetState | SelectionTransitionState.ApplyingOperationState;
+
     private static readonly TimeSpan SessionSaveDebounceDelay = TimeSpan.FromMilliseconds(350);
 
     private readonly OperationSessionService _operationSession;
@@ -45,7 +49,8 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     private ObservableCollection<OperationDescriptor> _availableOperations = new();
     private Operation? _currentOperation;
     private OperationId? _selectedOperationId;
-    private SessionSnapshot _sessionSnapshot = new();
+    // Holds the last selected operation of each target type, so targets of the same kind share the user's preference.
+    private Dictionary<TargetTypeId, OperationId?> _rememberedOperationIds = new();
     private string _status = $"Add a target path to begin using the {App.ShellIdentity.ApplicationName} shell.";
     private SelectionTransitionState _selectionTransitionState;
     private bool _operationParametersRefreshQueued;
@@ -69,27 +74,28 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         SessionPersistenceService sessionPersistence)
     {
         _operationSession = operationSession ?? throw new ArgumentNullException(nameof(operationSession));
-        settingsBatchSaver = settingsBatchSaver ?? throw new ArgumentNullException(nameof(settingsBatchSaver));
+        ArgumentNullException.ThrowIfNull(settingsBatchSaver);
         _targets = targets ?? throw new ArgumentNullException(nameof(targets));
         _operations = operations ?? throw new ArgumentNullException(nameof(operations));
         _execution = execution ?? throw new ArgumentNullException(nameof(execution));
         _optionEditors = optionEditors ?? throw new ArgumentNullException(nameof(optionEditors));
-        contextActions = contextActions ?? throw new ArgumentNullException(nameof(contextActions));
-        applicationSettingsService = applicationSettingsService ?? throw new ArgumentNullException(nameof(applicationSettingsService));
+        ArgumentNullException.ThrowIfNull(contextActions);
+        ArgumentNullException.ThrowIfNull(applicationSettingsService);
         Settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _sessionPersistence = sessionPersistence ?? throw new ArgumentNullException(nameof(sessionPersistence));
         _parameterSession = _operationSession.CreateParameterSession();
+        // Background save failures go to the shared application log so persistence problems remain visible.
         _sessionSnapshotSaver = new DebouncedBackgroundSaver<SessionSnapshot>(
             debounceDelay: SessionSaveDebounceDelay,
             saveState: _sessionPersistence.Save,
-            handleSaveException: HandleSessionSaveException);
+            handleSaveException: static exception => ApplicationLogService.LogError(exception, "Failed to save shell session state."));
         _targetOptionValuesSaver = new DebouncedBackgroundSaver<PersistedSettingsWriteBatch>(
             debounceDelay: SessionSaveDebounceDelay,
             saveState: settingsBatchSaver.Save,
             mergeStates: static (earlier, later) => earlier.Merge(later),
-            handleSaveException: HandleTargetSettingsSaveException);
+            handleSaveException: static exception => ApplicationLogService.LogError(exception, "Failed to save target-scoped settings."));
         _parameterSession.PropertyChanged += HandleOperationParametersChanged;
-        Target = new TargetPanelViewModel(targets, contextActions, SetStatus, HandleSelectedTargetChanged, SaveSessionState);
+        Target = new TargetPanelViewModel(targets, contextActions, SetStatus, ApplySelectedTargetChange, SaveSessionState);
         ExecutionWorkspace = new ExecutionWorkspaceViewModel(applicationSettingsService, execution, SetStatus);
         ExecutionWorkspace.PropertyChanged += HandleExecutionWorkspacePropertyChanged;
         ExecutionWorkspace.RuntimeTabs.CollectionChanged += HandleRuntimeTabsChanged;
@@ -135,7 +141,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     /// </summary>
     public OperationDescriptor? SelectedOperation
     {
-        get => ResolveOperationById(AvailableOperations, _selectedOperationId);
+        get => ResolveAvailableOperationById(_selectedOperationId);
         set => SelectedOperationId = value?.Id;
     }
 
@@ -186,10 +192,10 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
 
         // Capture the current target-scoped option values before changing the selected operation because operation
         // switches can temporarily remove option sets like compiler settings from the live parameter model.
-        if (!IsSelectionTransitionActive(SelectionTransitionState.HydratingSessionSelection | SelectionTransitionState.ApplyingTargetState | SelectionTransitionState.RestoringSession) && SelectedTarget?.Target != null)
+        if (!IsSelectionTransitionActive(SelectionTransitionState.HydratingSessionSelection | SelectionTransitionState.ApplyingTargetState | SelectionTransitionState.RestoringSession))
         {
-            QueueTargetOptionValuePersistence(SelectedTarget.Target);
-            RememberOperationForTargetType(SelectedTarget.Target, previousSelectedOperationId);
+            QueueTargetOptionValuePersistence(SelectedTarget?.Target);
+            RememberOperationForTargetType(SelectedTarget?.Target, previousSelectedOperationId);
         }
 
         _selectedOperationId = selectedOperationId;
@@ -405,7 +411,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     {
         // Ignore nested parameter notifications while session hydration is still rebuilding target, operation, and
         // option state. Refreshing too early can treat restored options as invalid and replace them with defaults.
-        if (IsSelectionTransitionActive(SelectionTransitionState.RestoringSession | SelectionTransitionState.ApplyingTargetState | SelectionTransitionState.ApplyingOperationState))
+        if (IsSelectionTransitionActive(ParameterRebuildStates))
         {
             return;
         }
@@ -434,12 +440,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         Dispatcher.UIThread.Post(() =>
         {
             _operationParametersRefreshQueued = false;
-            if (_disposed)
-            {
-                return;
-            }
-
-            if (IsSelectionTransitionActive(SelectionTransitionState.RestoringSession | SelectionTransitionState.ApplyingTargetState | SelectionTransitionState.ApplyingOperationState))
+            if (_disposed || IsSelectionTransitionActive(ParameterRebuildStates))
             {
                 return;
             }
@@ -467,17 +468,10 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         Dispatcher.UIThread.Post(() =>
         {
             _persistedSettingsReloadQueued = false;
-            if (_disposed)
+            if (!_disposed && !IsSelectionTransitionActive(ParameterRebuildStates))
             {
-                return;
+                ReloadPersistedSettingsForSelectedTarget();
             }
-
-            if (IsSelectionTransitionActive(SelectionTransitionState.RestoringSession | SelectionTransitionState.ApplyingTargetState | SelectionTransitionState.ApplyingOperationState))
-            {
-                return;
-            }
-
-            ReloadPersistedSettingsForSelectedTarget();
         }, DispatcherPriority.Background);
     }
 
@@ -500,15 +494,10 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
 
     /// <summary>
     /// Captures the current target-scoped option values for one target into a detached batch that can be written later
-    /// by the shared background saver.
+    /// by the shared background saver. Without a target the batch is empty.
     /// </summary>
     private PersistedSettingsWriteBatch CaptureTargetOptionValues(IOperationTarget? target)
     {
-        if (target == null)
-        {
-            return new PersistedSettingsWriteBatch();
-        }
-
         return _operationSession.CaptureOptionValues(_parameterSession.OptionSets, target);
     }
 
@@ -519,12 +508,10 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     private void QueueTargetOptionValuePersistence(IOperationTarget? target)
     {
         PersistedSettingsWriteBatch batch = CaptureTargetOptionValues(target);
-        if (batch.IsEmpty)
+        if (!batch.IsEmpty)
         {
-            return;
+            _targetOptionValuesSaver.RequestSave(batch);
         }
-
-        _targetOptionValuesSaver.RequestSave(batch);
     }
 
     /// <summary>
@@ -533,31 +520,13 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     /// </summary>
     private void RememberOperationForTargetType(IOperationTarget? target, OperationId? operationId)
     {
-        if (target == null || operationId == null)
+        // Preserve the last successful remembered operation for this target type when target changes temporarily
+        // leave the selection empty during refresh or hydration. Writing null here would erase the preference that
+        // the next target switch is trying to restore.
+        if (operationId != null && _targets.GetTargetTypeId(target) is TargetTypeId targetTypeId)
         {
-            // Preserve the last successful remembered operation for this target type when target changes temporarily
-            // leave the selection empty during refresh or hydration. Writing null here would erase the preference that
-            // the next target switch is trying to restore.
-            return;
+            _rememberedOperationIds[targetTypeId] = operationId;
         }
-
-        TargetTypeId? targetTypeId = _targets.GetTargetTypeId(target);
-        if (targetTypeId == null)
-        {
-            return;
-        }
-
-        Dictionary<TargetTypeId, OperationId?> typedSelections = _sessionSnapshot.TypedSelectedOperationIdsByTargetType;
-        typedSelections[targetTypeId.Value] = operationId;
-        _sessionSnapshot.TypedSelectedOperationIdsByTargetType = typedSelections;
-    }
-
-    /// <summary>
-    /// Restores the selected target's layered option settings into the live editing state.
-    /// </summary>
-    private void RestoreSelectedTargetState()
-    {
-        ResetOptionSetsAndApplyPersistedSettingsForSelectedTarget();
     }
 
     /// <summary>
@@ -582,25 +551,25 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     {
         using (BeginSelectionTransition(SelectionTransitionState.RestoringSession))
         {
-            _sessionSnapshot = _sessionPersistence.Load();
-            Collection<TargetSessionSnapshot> restoredSnapshots = new();
+            SessionSnapshot snapshot = _sessionPersistence.Load();
 
-            foreach (TargetSessionSnapshot targetSnapshot in _sessionSnapshot.Targets)
+            // A blank target type identifies no target type, so the restored preferences drop it.
+            _rememberedOperationIds = snapshot.SelectedOperationIdsByTargetType
+                .Where(entry => !string.IsNullOrWhiteSpace(entry.Key))
+                .ToDictionary(entry => new TargetTypeId(entry.Key), entry => OperationId.FromNullable(entry.Value));
+
+            foreach (TargetSessionSnapshot targetSnapshot in snapshot.Targets)
             {
                 if (_sessionPersistence.TryRestoreTarget(targetSnapshot, out IOperationTarget? target) && target != null)
                 {
-                    Target.AddTargetItem(new TargetListItemViewModel(_targets, target));
-                    restoredSnapshots.Add(targetSnapshot);
+                    Target.Targets.Add(new TargetListItemViewModel(_targets, target));
                 }
             }
 
-            // Keep only snapshots that successfully restored so nested per-target state survives startup; do not
-            // replace them with fresh empty snapshots before the restore pass can apply option values.
-            _sessionSnapshot.Targets = restoredSnapshots.ToList();
-            Target.NewTargetPath = _sessionSnapshot.PendingTargetPath;
+            Target.NewTargetPath = snapshot.PendingTargetPath;
 
             TargetListItemViewModel? restoredSelection = Target.Targets.FirstOrDefault(item =>
-                _sessionPersistence.CreateTargetSnapshot(item.Target).TypedKey == _sessionSnapshot.TypedSelectedTargetKey);
+                _sessionPersistence.CreateTargetSnapshot(item.Target).TypedKey == snapshot.TypedSelectedTargetKey);
 
             // Apply the restored target and operation together before recomputing enabled option sets so the hydration
             // pass does not temporarily coerce to a different operation and replace persisted values with defaults.
@@ -610,9 +579,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
                 RefreshOperationSelection();
             }
 
-            RestoreSelectedTargetState();
-            RaiseDerivedStateChanged();
-            RefreshVisibleExecutionPlan();
+            ResetOptionSetsAndApplyPersistedSettingsForSelectedTarget();
 
             if (Target.SelectedTarget != null)
             {
@@ -647,26 +614,13 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     private SessionSnapshot CaptureSessionSnapshot()
     {
         RememberOperationForTargetType(Target.SelectedTarget?.Target, SelectedOperationId);
-        _sessionSnapshot.Targets = Target.Targets.Select(item =>
+        return new SessionSnapshot
         {
-            TargetSessionSnapshot snapshot = _sessionPersistence.CreateTargetSnapshot(item.Target);
-            snapshot.TypedTargetTypeId = _targets.GetTargetTypeId(item.Target) ?? snapshot.TypedTargetTypeId;
-            snapshot.Path = _targets.GetTargetPath(item.Target);
-            snapshot.TypedKey = TargetKeyUtility.BuildTargetKey(snapshot.TypedTargetTypeId, snapshot.Path);
-            return snapshot;
-        }).ToList();
-        _sessionSnapshot.TypedSelectedTargetKey = Target.SelectedTarget?.Target == null ? null : _sessionPersistence.CreateTargetSnapshot(Target.SelectedTarget.Target).TypedKey;
-        _sessionSnapshot.PendingTargetPath = Target.NewTargetPath;
-        return _sessionPersistence.CloneSnapshot(_sessionSnapshot);
-    }
-
-    /// <summary>
-    /// Applies shell-level side effects after the target panel changes the selected target.
-    /// </summary>
-    private void HandleSelectedTargetChanged(TargetListItemViewModel? previousTarget, TargetListItemViewModel? selectedTarget)
-    {
-        ApplySelectedTargetChange(previousTarget, selectedTarget);
-        RefreshTargetRowSelection();
+            Targets = Target.Targets.Select(item => _sessionPersistence.CreateTargetSnapshot(item.Target)).ToList(),
+            SelectedTargetKey = SelectedTarget == null ? null : _sessionPersistence.CreateTargetSnapshot(SelectedTarget.Target).Key,
+            PendingTargetPath = Target.NewTargetPath,
+            SelectedOperationIdsByTargetType = _rememberedOperationIds.ToDictionary(entry => entry.Key.Value, entry => entry.Value?.Value)
+        };
     }
 
     /// <summary>
@@ -752,49 +706,38 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         {
             _currentOperation = selectedOperation != null ? _operationSession.CreateOperation(selectedOperation.OperationType) : null;
             OperationParameters replacementParameters = _currentOperation?.CreateParameters(previousParameters) ?? new OperationParameters();
-            _parameterSession.Replace(replacementParameters, SelectedTarget?.Target as IOperationTarget);
+            _parameterSession.Replace(replacementParameters, SelectedTarget?.Target);
             activity.SetTag("new_option_set.count", replacementParameters.OptionsInstances.Count);
             return true;
         }
         catch (Exception ex)
         {
             activity.SetTag("error.type", ex.GetType().FullName ?? ex.GetType().Name);
-            HandleOperationActivationFailure(selectedOperation, previousOperation, previousParameters, previousSelectedOperationId, ex);
+
+            // Restore the previous operation state so the binding surface never exposes raw exceptions and the shell does
+            // not keep partially-applied runtime state.
+            _selectedOperationId = previousSelectedOperationId;
+            _currentOperation = previousOperation;
+            _parameterSession.Replace(previousParameters, SelectedTarget?.Target);
+            RaisePropertyChanged(nameof(SelectedOperationId));
+            RaisePropertyChanged(nameof(SelectedOperation));
+            RaiseDerivedStateChanged();
+            ApplicationLogService.LogError(ex, "Failed to activate operation '{OperationName}'.", selectedOperation?.DisplayName ?? "<none>");
+            SetStatus($"Failed to load '{selectedOperation?.DisplayName ?? "the selected operation"}'. See the application log for details.");
             return false;
         }
     }
 
     /// <summary>
-    /// Restores the previous operation state when activation fails so the binding surface never exposes raw exceptions
-    /// or leaves the shell with partially-applied runtime state.
-    /// </summary>
-    private void HandleOperationActivationFailure(
-        OperationDescriptor? requestedSelection,
-        Operation? previousOperation,
-        OperationParameters previousParameters,
-        OperationId? previousSelectedOperationId,
-        Exception ex)
-    {
-        _selectedOperationId = previousSelectedOperationId;
-        _currentOperation = previousOperation;
-        _parameterSession.Replace(previousParameters, SelectedTarget?.Target as IOperationTarget);
-        RaisePropertyChanged(nameof(SelectedOperationId));
-        RaisePropertyChanged(nameof(SelectedOperation));
-        RaiseDerivedStateChanged();
-        ApplicationLogService.LogError(ex, "Failed to activate operation '{OperationName}'.", requestedSelection?.DisplayName ?? "<none>");
-        SetStatus($"Failed to load '{requestedSelection?.DisplayName ?? "the selected operation"}'. See the application log for details.");
-    }
-
-    /// <summary>
     /// Applies the selected target to the live parameter state, refreshes the compatible operation list, restores any
-    /// persisted target-specific state, and then queues persistence for the updated selection.
+    /// persisted target-specific state, queues persistence for the updated selection, and then updates the target rows.
     /// </summary>
     private void ApplySelectedTargetChange(TargetListItemViewModel? previousTarget, TargetListItemViewModel? selectedTarget)
     {
         IOperationTarget? previousOperationTarget = previousTarget?.Target;
-        TargetTypeId? previousTargetTypeId = previousOperationTarget == null ? null : _targets.GetTargetTypeId(previousOperationTarget);
-        TargetTypeId? selectedTargetTypeId = selectedTarget?.Target == null ? null : _targets.GetTargetTypeId(selectedTarget.Target);
-        if (!IsSelectionTransitionActive(SelectionTransitionState.HydratingSessionSelection | SelectionTransitionState.RestoringSession | SelectionTransitionState.ApplyingTargetState) && previousOperationTarget != null)
+        TargetTypeId? previousTargetTypeId = _targets.GetTargetTypeId(previousOperationTarget);
+        TargetTypeId? selectedTargetTypeId = _targets.GetTargetTypeId(selectedTarget?.Target);
+        if (!IsSelectionTransitionActive(SelectionTransitionState.HydratingSessionSelection | SelectionTransitionState.RestoringSession | SelectionTransitionState.ApplyingTargetState))
         {
             QueueTargetOptionValuePersistence(previousOperationTarget);
             RememberOperationForTargetType(previousOperationTarget, _selectedOperationId);
@@ -807,7 +750,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
             // trigger a session save that records the old operation under the new target type before restore runs.
             using (BeginSelectionTransition(SelectionTransitionState.ApplyingTargetState))
             {
-                _parameterSession.Target = selectedTarget?.Target as IOperationTarget;
+                _parameterSession.Target = selectedTarget?.Target;
 
                 // Only carry the current selection forward when the target type stays the same. When the target type
                 // changes, prefer that type's remembered operation instead of temporarily applying the old target's
@@ -816,16 +759,17 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
                 RefreshOperationSelection(currentSelectionCandidate);
             }
 
-            RestoreSelectedTargetState();
+            ResetOptionSetsAndApplyPersistedSettingsForSelectedTarget();
             RaiseDerivedStateChanged();
             RefreshVisibleExecutionPlan();
         }
         else
         {
-            _parameterSession.Target = selectedTarget?.Target as IOperationTarget;
+            _parameterSession.Target = selectedTarget?.Target;
         }
 
         SaveSessionState();
+        RefreshTargetRowSelection();
     }
 
     /// <summary>
@@ -833,18 +777,9 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     /// </summary>
     private OperationId? GetRememberedOperationIdForSelectedTargetType()
     {
-        TargetTypeId? selectedTargetTypeId = GetSelectedTargetTypeId();
-        if (selectedTargetTypeId == null)
-        {
-            return null;
-        }
-
-        if (!_sessionSnapshot.TypedSelectedOperationIdsByTargetType.TryGetValue(selectedTargetTypeId.Value, out OperationId? rememberedOperationId))
-        {
-            return null;
-        }
-
-        return rememberedOperationId;
+        return GetSelectedTargetTypeId() is TargetTypeId targetTypeId
+            ? _rememberedOperationIds.GetValueOrDefault(targetTypeId)
+            : null;
     }
 
     /// <summary>
@@ -868,29 +803,12 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// Returns the currently compatible operation descriptor for the provided stable identifier.
+    /// Returns the currently compatible operation descriptor for the provided stable identifier, or null when the
+    /// identifier is absent or not compatible.
     /// </summary>
     private OperationDescriptor? ResolveAvailableOperationById(OperationId? operationId)
     {
-        return ResolveOperationById(AvailableOperations, operationId);
-    }
-
-    /// <summary>
-    /// Returns the operation descriptor with the provided identifier from the supplied compatible operation list.
-    /// </summary>
-    private static OperationDescriptor? ResolveOperationById(IEnumerable<OperationDescriptor> operations, OperationId? operationId)
-    {
-        if (operations == null)
-        {
-            throw new ArgumentNullException(nameof(operations));
-        }
-
-        if (operationId == null)
-        {
-            return null;
-        }
-
-        return operations.FirstOrDefault(descriptor => descriptor.Id == operationId.Value);
+        return AvailableOperations.FirstOrDefault(descriptor => descriptor.Id == operationId);
     }
 
     /// <summary>
@@ -899,7 +817,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     /// </summary>
     private TargetTypeId? GetSelectedTargetTypeId()
     {
-        return SelectedTarget?.Target == null ? null : _targets.GetTargetTypeId(SelectedTarget.Target);
+        return _targets.GetTargetTypeId(SelectedTarget?.Target);
     }
 
     /// <summary>
@@ -921,43 +839,18 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// Clears one transition flag when a scoped target or session update finishes.
-    /// </summary>
-    private void EndSelectionTransition(SelectionTransitionState transitionState)
-    {
-        _selectionTransitionState &= ~transitionState;
-    }
-
-    /// <summary>
     /// Tracks one active transition flag and clears it automatically when the surrounding update scope exits.
     /// </summary>
-    private sealed class SelectionTransitionScope : IDisposable
+    private sealed class SelectionTransitionScope(MainWindowViewModel owner, SelectionTransitionState transitionState) : IDisposable
     {
-        private readonly MainWindowViewModel _owner;
-        private readonly SelectionTransitionState _transitionState;
-        private bool _disposed;
-
-        /// <summary>
-        /// Creates a scope that keeps one transition flag active until disposal.
-        /// </summary>
-        public SelectionTransitionScope(MainWindowViewModel owner, SelectionTransitionState transitionState)
-        {
-            _owner = owner;
-            _transitionState = transitionState;
-        }
-
         /// <summary>
         /// Clears the transition flag once the guarded update finishes.
         /// </summary>
         public void Dispose()
         {
-            if (_disposed)
-            {
-                return;
-            }
-
-            _disposed = true;
-            _owner.EndSelectionTransition(_transitionState);
+            owner._selectionTransitionState &= ~transitionState;
+            // A second disposal must clear nothing, because a later scope can hold the same flag at that time.
+            transitionState = SelectionTransitionState.None;
         }
     }
 
@@ -967,39 +860,32 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     private void RefreshEnabledOptionSets()
     {
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("RefreshEnabledOptionSets");
-        var enabledOptionTypes = _operationSession.GetEnabledOptionSetTypes(_currentOperation, SelectedTarget?.Target as IOperationTarget).ToList();
+        IReadOnlyList<Type> enabledOptionTypes = _operationSession.GetEnabledOptionSetTypes(_currentOperation, SelectedTarget?.Target);
         List<OperationOptions> existingOptionSets = _parameterSession.OptionSets.ToList();
-        int addedOptionSetCount = 0;
-        int removedOptionSetCount = 0;
 
         foreach (Type optionSetType in enabledOptionTypes)
         {
-            bool alreadyPresent = _parameterSession.OptionSets.Any(options => options.GetType() == optionSetType);
             _parameterSession.EnsureOptionSet(optionSetType);
-            if (!alreadyPresent)
-            {
-                addedOptionSetCount++;
-            }
         }
 
+        // The list grows only for added sets here and shrinks only for removed sets below, so its size gives both counts.
+        int combinedOptionSetCount = _parameterSession.OptionSets.Count;
         foreach (OperationOptions options in existingOptionSets)
         {
             if (!enabledOptionTypes.Contains(options.GetType()))
             {
-                if (_parameterSession.RemoveOptionSet(options.GetType()))
-                {
-                    removedOptionSetCount++;
-                }
+                _parameterSession.RemoveOptionSet(options.GetType());
             }
         }
 
+        int finalOptionSetCount = _parameterSession.OptionSets.Count;
         activity.SetTag("operation.id", _selectedOperationId?.Value ?? string.Empty)
             .SetTag("target.type", SelectedTarget?.Target?.GetType().Name ?? string.Empty)
             .SetTag("existing_option_set.count", existingOptionSets.Count)
             .SetTag("enabled_option_type.count", enabledOptionTypes.Count)
-            .SetTag("added_option_set.count", addedOptionSetCount)
-            .SetTag("removed_option_set.count", removedOptionSetCount)
-            .SetTag("final_option_set.count", _parameterSession.OptionSets.Count);
+            .SetTag("added_option_set.count", combinedOptionSetCount - existingOptionSets.Count)
+            .SetTag("removed_option_set.count", combinedOptionSetCount - finalOptionSetCount)
+            .SetTag("final_option_set.count", finalOptionSetCount);
         RebuildOptionCards();
     }
 
@@ -1064,21 +950,5 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         RaisePropertyChanged(nameof(ShowExecuteDisabledReason));
         RaisePropertyChanged(nameof(VisibleCommand));
         RaisePropertyChanged(nameof(VisibleExecutionPlan));
-    }
-
-    /// <summary>
-    /// Logs background session-save failures into the shared application log.
-    /// </summary>
-    private static void HandleSessionSaveException(Exception exception)
-    {
-        ApplicationLogService.LogError(exception, "Failed to save shell session state.");
-    }
-
-    /// <summary>
-    /// Logs background target-settings save failures into the shared application log.
-    /// </summary>
-    private static void HandleTargetSettingsSaveException(Exception exception)
-    {
-        ApplicationLogService.LogError(exception, "Failed to save target-scoped settings.");
     }
 }

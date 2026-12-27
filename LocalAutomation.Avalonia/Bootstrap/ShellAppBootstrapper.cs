@@ -17,14 +17,6 @@ namespace LocalAutomation.Avalonia.Bootstrap;
 public static class ShellAppBootstrapper
 {
     /// <summary>
-    /// Starts the desktop lifetime using bundled extension discovery.
-    /// </summary>
-    public static void Run(string[] args)
-    {
-        Run(args, ShellIdentity.LocalAutomation);
-    }
-
-    /// <summary>
     /// Starts the desktop lifetime using the provided launcher identity and bundled extension discovery.
     /// </summary>
     public static void Run(string[] args, ShellIdentity shellIdentity)

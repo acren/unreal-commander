@@ -41,11 +41,10 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     private readonly DispatcherTimer _pendingLogFlushTimer;
     private readonly DispatcherTimer _runtimeDurationTimer;
     private readonly Dictionary<RuntimeWorkspaceTabViewModel, Queue<LogEvent>> _pendingLogEntries = new();
+    // A tab has an entry exactly while one posted flush for it waits on the UI thread.
     private readonly Dictionary<RuntimeWorkspaceTabViewModel, HashSet<RuntimeExecutionTaskId>> _pendingTaskStateChanges = new();
-    private readonly HashSet<RuntimeWorkspaceTabViewModel> _taskStateFlushQueuedTabs = new();
     private readonly HashSet<RuntimeWorkspaceTabViewModel> _pendingGraphRefreshTabs = new();
     private readonly Dictionary<RuntimeWorkspaceTabViewModel, ILogStream> _attachedLogStreams = new();
-    private readonly Dictionary<RuntimeWorkspaceTabViewModel, RuntimeExecutionSession> _attachedSessions = new();
     private readonly Dictionary<RuntimeWorkspaceTabViewModel, Action<LogEvent>> _attachedMetricsLogHandlers = new();
     private bool _isPendingLogFlushStartQueued;
     // Applies to every session and the plan preview, so switching between them keeps the chosen task view.
@@ -67,15 +66,33 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
         _runtimeDurationTimer.Tick += HandleRuntimeDurationTimerTick;
         _applicationSettingsService.Settings.PropertyChanged += HandleApplicationSettingsChanged;
 
-        ApplicationLogTab = CreateApplicationLogTab();
-        SettingsTab = CreateSettingsTab();
-        PlanPreviewTab = CreatePlanPreviewTab();
+        ApplicationLogTab = new RuntimeWorkspaceTabViewModel(
+            id: "application-log",
+            title: "App Log",
+            subtitle: string.Empty,
+            kind: RuntimeWorkspaceTabKind.ApplicationLog,
+            graph: CreateExecutionGraphViewModel());
+        SettingsTab = new RuntimeWorkspaceTabViewModel(
+            id: "settings",
+            title: "Settings",
+            subtitle: string.Empty,
+            kind: RuntimeWorkspaceTabKind.Settings,
+            graph: CreateExecutionGraphViewModel());
+        PlanPreviewTab = new RuntimeWorkspaceTabViewModel(
+            id: "plan-preview",
+            title: "Plan",
+            subtitle: "Current selection preview",
+            kind: RuntimeWorkspaceTabKind.PlanPreview,
+            graph: CreateExecutionGraphViewModel());
         RuntimeTabs.Add(ApplicationLogTab);
         RuntimeTabs.Add(SettingsTab);
         // Closing the first session selects the tab before it, so the plan preview must be the last permanent tab.
         RuntimeTabs.Add(PlanPreviewTab);
         SelectedRuntimeTab = PlanPreviewTab;
-        AttachApplicationLogStream();
+
+        // Seed the application-log tab from the shared process-wide log stream and keep listening for new lines.
+        HookGraphSelection(ApplicationLogTab);
+        AttachLogStream(ApplicationLogTab, ApplicationLogService.LogStream);
     }
 
     /// <summary>
@@ -134,13 +151,13 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
 
             if (_observedWorkspaceTab != null)
             {
-                _observedWorkspaceTab.PropertyChanged -= HandleObservedRuntimeTabPropertyChanged;
+                _observedWorkspaceTab.PropertyChanged -= HandleSelectedRuntimeTabPropertyChanged;
                 _observedWorkspaceTab = null;
             }
 
             if (value != null)
             {
-                value.PropertyChanged += HandleObservedRuntimeTabPropertyChanged;
+                value.PropertyChanged += HandleSelectedRuntimeTabPropertyChanged;
                 _observedWorkspaceTab = value;
             }
 
@@ -330,10 +347,7 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     /// </summary>
     public RuntimeWorkspaceTabViewModel AttachExecutionSession(RuntimeExecutionSession session)
     {
-        if (session == null)
-        {
-            throw new ArgumentNullException(nameof(session));
-        }
+        ArgumentNullException.ThrowIfNull(session);
 
         ExecutionGraphViewModel graph = CreateExecutionGraphViewModel();
         RuntimeWorkspaceTabViewModel runtimeTab = new(
@@ -341,7 +355,6 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
             title: session.OperationName,
             subtitle: session.TargetName,
             kind: RuntimeWorkspaceTabKind.ExecutionSession,
-            presentation: new RuntimeWorkspaceTabPresentation(showGraph: true, showLog: true, showRuntimeMetrics: true),
             graph: graph,
             session: session);
         /* Runtime child-task insertion can mutate the live session graph between reads, so build the shared task-view
@@ -364,28 +377,18 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
             _runtimeDurationTimer.Start();
         }
 
-        AttachSessionLogs(runtimeTab, session);
+        /* Attach the aggregate log stream of the session. Task and subtree views are rebuilt by filtering the session-wide
+           stream so hierarchical selections stay correct even when descendant tasks are created dynamically. */
+        AttachLogStream(runtimeTab, session.Logs.Stream);
         Action<LogEvent> metricsLogHandler = entry =>
         {
             /* Runtime task metrics only change on warning/error log lines that belong to one concrete task. Ignore every
                other entry so verbose info/debug output does not post needless UI refreshes. */
-            RuntimeExecutionTaskId? taskId = ExecutionSessionLog.TryGetTaskId(entry, out RuntimeExecutionTaskId parsedTaskId)
-                ? parsedTaskId
-                : null;
-            LogLevel logLevel = LogLevelInterop.ToMicrosoftLogLevel(entry.Level);
-            if ((logLevel != LogLevel.Warning && logLevel < LogLevel.Error) || taskId == null)
+            if (LogLevelInterop.ToMicrosoftLogLevel(entry.Level) >= LogLevel.Warning &&
+                ExecutionSessionLog.TryGetTaskId(entry, out RuntimeExecutionTaskId taskId))
             {
-                return;
+                Dispatcher.UIThread.Post(() => RefreshTaskMetrics(runtimeTab, new[] { taskId }));
             }
-
-            Dispatcher.UIThread.Post(() =>
-            {
-                runtimeTab.RefreshTaskMetrics(new[] { taskId.Value });
-                if (ReferenceEquals(SelectedRuntimeTab, runtimeTab))
-                {
-                    RaisePropertyChanged(nameof(SelectedRuntimeMetrics));
-                }
-            });
         };
         _attachedMetricsLogHandlers[runtimeTab] = metricsLogHandler;
         session.Logs.Stream.EntryAdded += metricsLogHandler;
@@ -399,7 +402,6 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
            posted refresh has even run. */
         session.TaskGraphChanged += () => EnqueuePendingGraphRefresh(runtimeTab);
 
-        _attachedSessions[runtimeTab] = session;
         _ = WatchExecutionCompletionAsync(runtimeTab);
         return runtimeTab;
     }
@@ -410,17 +412,11 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     /// </summary>
     private void RefreshRuntimeSessionGraph(RuntimeWorkspaceTabViewModel runtimeTab)
     {
-        RuntimeExecutionSession? session = runtimeTab.Session;
-        if (session == null)
-        {
-            return;
-        }
-
         /* Graph refresh must reuse one consistent session snapshot so task view-model lookup and graph-node creation
            cannot diverge while runtime child tasks are being merged into the live session. Refresh metrics before the
            graph rebuild so the next visible-width reconciliation sees the same current header content the user will
            actually render, rather than rebuilding once from stale metrics and catching up later. */
-        List<RuntimeExecutionTask> taskSnapshot = session.Tasks.ToList();
+        List<RuntimeExecutionTask> taskSnapshot = runtimeTab.Session!.Tasks.ToList();
         runtimeTab.SetTasks(taskSnapshot);
         runtimeTab.RebuildMetricsFromSession();
         runtimeTab.Graph.SetGraph(taskSnapshot);
@@ -489,52 +485,11 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Toggles the selected execution tab's WARN severity filter and rebuilds the visible scoped log rows.
+    /// Toggles the WARN or ERR severity filter of the selected execution tab and rebuilds the visible scoped log rows. A
+    /// provided graph node is selected first, so graph badge clicks scope the log pane to the task or group that rendered
+    /// the clicked metric strip.
     /// </summary>
-    public void ToggleSelectedRuntimeWarningLogFilter()
-    {
-        ToggleRuntimeSeverityFilter(graphNode: null, toggleWarningFilter: true);
-    }
-
-    /// <summary>
-    /// Toggles the selected execution tab's ERR severity filter and rebuilds the visible scoped log rows.
-    /// </summary>
-    public void ToggleSelectedRuntimeErrorLogFilter()
-    {
-        ToggleRuntimeSeverityFilter(graphNode: null, toggleWarningFilter: false);
-    }
-
-    /// <summary>
-    /// Selects a graph node as the log scope before toggling the WARN severity filter for the selected execution tab.
-    /// </summary>
-    public void ToggleGraphNodeWarningLogFilter(ExecutionNodeViewModel graphNode)
-    {
-        if (graphNode == null)
-        {
-            throw new ArgumentNullException(nameof(graphNode));
-        }
-
-        ToggleRuntimeSeverityFilter(graphNode, toggleWarningFilter: true);
-    }
-
-    /// <summary>
-    /// Selects a graph node as the log scope before toggling the ERR severity filter for the selected execution tab.
-    /// </summary>
-    public void ToggleGraphNodeErrorLogFilter(ExecutionNodeViewModel graphNode)
-    {
-        if (graphNode == null)
-        {
-            throw new ArgumentNullException(nameof(graphNode));
-        }
-
-        ToggleRuntimeSeverityFilter(graphNode, toggleWarningFilter: false);
-    }
-
-    /// <summary>
-    /// Toggles one selected-tab severity filter, optionally selecting a graph node first so graph badge clicks scope the
-    /// log pane to the task or group that rendered the clicked metric strip.
-    /// </summary>
-    private void ToggleRuntimeSeverityFilter(ExecutionNodeViewModel? graphNode, bool toggleWarningFilter)
+    public void ToggleRuntimeSeverityFilter(ExecutionNodeViewModel? graphNode, bool toggleWarningFilter)
     {
         RuntimeWorkspaceTabViewModel? selectedTab = SelectedRuntimeTab;
         if (selectedTab?.ShowsRuntimeMetrics != true)
@@ -650,56 +605,56 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
                 RaiseSelectedRuntimeHeaderStateChanged();
             }
 
-            if (session.Outcome == RuntimeExecutionTaskOutcome.Completed)
+            string outcomeText = session.Outcome switch
             {
-                _setStatus($"{session.OperationName} succeeded for {session.TargetName}.");
-            }
-            else if (session.Outcome == RuntimeExecutionTaskOutcome.Cancelled)
-            {
-                _setStatus($"{session.OperationName} was cancelled for {session.TargetName}.");
-            }
-            else if (session.Outcome == RuntimeExecutionTaskOutcome.Interrupted)
-            {
-                _setStatus($"{session.OperationName} was interrupted for {session.TargetName}.");
-            }
-            else
-            {
-                _setStatus($"{session.OperationName} finished with failure for {session.TargetName}.");
-            }
+                RuntimeExecutionTaskOutcome.Completed => "succeeded",
+                RuntimeExecutionTaskOutcome.Cancelled => "was cancelled",
+                RuntimeExecutionTaskOutcome.Interrupted => "was interrupted",
+                _ => "finished with failure"
+            };
+            _setStatus($"{session.OperationName} {outcomeText} for {session.TargetName}.");
         });
     }
 
     /// <summary>
-    /// Removes a runtime workspace tab and selects a neighboring tab when the removed tab was active.
+    /// Removes an execution-session tab and selects the tab before it when the removed tab was active. Queued task-state
+    /// flushes and graph refreshes of the tab find that it is no longer in the tab list and do nothing.
     /// </summary>
     private void RemoveRuntimeTab(RuntimeWorkspaceTabViewModel runtimeTab)
     {
+        RuntimeExecutionSession session = runtimeTab.Session!;
         RemovePendingLogEntries(runtimeTab);
-        RemovePendingTaskStateChanges(runtimeTab);
-        RemovePendingGraphRefresh(runtimeTab);
         _attachedLogStreams.Remove(runtimeTab);
-        if (_attachedMetricsLogHandlers.Remove(runtimeTab, out Action<LogEvent>? metricsLogHandler) && runtimeTab.Session != null)
+
+        // A second close request can finish after the first one removed the tab, so the handler can already be detached.
+        if (_attachedMetricsLogHandlers.Remove(runtimeTab, out Action<LogEvent>? metricsLogHandler))
         {
-            runtimeTab.Session.Logs.Stream.EntryAdded -= metricsLogHandler;
+            session.Logs.Stream.EntryAdded -= metricsLogHandler;
         }
 
-        _attachedSessions.Remove(runtimeTab);
         runtimeTab.DisposeTasks();
 
         int removedIndex = RuntimeTabs.IndexOf(runtimeTab);
         RuntimeTabs.Remove(runtimeTab);
+        _execution.RemoveSession(session.Id);
 
-        if (runtimeTab.Session != null)
-        {
-            _execution.RemoveSession(runtimeTab.Session.Id);
-        }
-
+        // The permanent tabs come first and never close, so a tab always exists before a removed session tab.
         if (ReferenceEquals(SelectedRuntimeTab, runtimeTab))
         {
-            int nextIndex = Math.Clamp(removedIndex - 1, 0, RuntimeTabs.Count - 1);
-            SelectedRuntimeTab = RuntimeTabs.Count > 0 ? RuntimeTabs[nextIndex] : null;
+            SelectedRuntimeTab = RuntimeTabs[removedIndex - 1];
         }
+    }
 
+    /// <summary>
+    /// Refreshes the metrics of the specified tasks and updates the workspace header when their tab is selected.
+    /// </summary>
+    private void RefreshTaskMetrics(RuntimeWorkspaceTabViewModel runtimeTab, IEnumerable<RuntimeExecutionTaskId> taskIds)
+    {
+        runtimeTab.RefreshTaskMetrics(taskIds);
+        if (ReferenceEquals(SelectedRuntimeTab, runtimeTab))
+        {
+            RaisePropertyChanged(nameof(SelectedRuntimeMetrics));
+        }
     }
 
     /// <summary>
@@ -708,23 +663,17 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     /// </summary>
     private void EnqueuePendingTaskStateChange(RuntimeWorkspaceTabViewModel runtimeTab, RuntimeExecutionTaskId taskId, RuntimeExecutionTaskState state, RuntimeExecutionTaskOutcome? outcome)
     {
-        bool shouldPostFlush;
         DateTime postedAtUtc = DateTime.UtcNow;
         lock (_pendingTaskStateSyncRoot)
         {
-            if (!_pendingTaskStateChanges.TryGetValue(runtimeTab, out HashSet<RuntimeExecutionTaskId>? pendingTaskIds))
+            // An existing entry means that a posted flush already waits and will also apply this change.
+            if (_pendingTaskStateChanges.TryGetValue(runtimeTab, out HashSet<RuntimeExecutionTaskId>? pendingTaskIds))
             {
-                pendingTaskIds = new HashSet<RuntimeExecutionTaskId>();
-                _pendingTaskStateChanges[runtimeTab] = pendingTaskIds;
+                pendingTaskIds.Add(taskId);
+                return;
             }
 
-            pendingTaskIds.Add(taskId);
-            shouldPostFlush = _taskStateFlushQueuedTabs.Add(runtimeTab);
-        }
-
-        if (!shouldPostFlush)
-        {
-            return;
+            _pendingTaskStateChanges[runtimeTab] = new HashSet<RuntimeExecutionTaskId> { taskId };
         }
 
         Dispatcher.UIThread.Post(() => FlushPendingTaskStateChanges(runtimeTab, postedAtUtc, state, outcome));
@@ -738,50 +687,30 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
         List<RuntimeExecutionTaskId> pendingTaskIds;
         lock (_pendingTaskStateSyncRoot)
         {
-            _taskStateFlushQueuedTabs.Remove(runtimeTab);
-            if (!_pendingTaskStateChanges.Remove(runtimeTab, out HashSet<RuntimeExecutionTaskId>? pendingTaskIdSet) || pendingTaskIdSet.Count == 0)
-            {
-                return;
-            }
-
-            pendingTaskIds = pendingTaskIdSet.ToList();
+            pendingTaskIds = _pendingTaskStateChanges[runtimeTab].ToList();
+            _pendingTaskStateChanges.Remove(runtimeTab);
         }
 
-        if (!_attachedSessions.ContainsKey(runtimeTab))
+        // The tab can close before the posted flush runs.
+        if (!RuntimeTabs.Contains(runtimeTab))
         {
             return;
         }
 
-        using PerformanceActivityScope uiActivity = CreateDispatcherPostedActivity(
-            "ExecutionWorkspace.TaskStateChanged.Dispatch",
-            runtimeTab,
-            postedAtUtc,
-            extraTags: activity => activity
-                .SetTag("task.batch.count", pendingTaskIds.Count.ToString())
-                .SetTag("task.id", pendingTaskIds[^1].Value)
-                .SetTag("task.state", latestState.ToString())
-                .SetTag("task.outcome", latestOutcome?.ToString() ?? string.Empty));
+        // The queue delay records how long the flush waited for the UI thread.
+        using PerformanceActivityScope uiActivity = PerformanceTelemetry.StartActivity("ExecutionWorkspace.TaskStateChanged.Dispatch")
+            .SetTag("tab.id", runtimeTab.Id)
+            .SetTag("tab.title", runtimeTab.Title)
+            .SetTag("dispatch.queue.delay_ms", (DateTime.UtcNow - postedAtUtc).TotalMilliseconds.ToString("0"))
+            .SetTag("task.batch.count", pendingTaskIds.Count.ToString())
+            .SetTag("task.id", pendingTaskIds[^1].Value)
+            .SetTag("task.state", latestState.ToString())
+            .SetTag("task.outcome", latestOutcome?.ToString() ?? string.Empty);
 
         /* Task state alone does not change which log stream is selected. Selected-log scope still rebuilds on true
            selection, tab, and graph-structure changes, while this batch flush only refreshes the rolled-up metrics that
            the selected runtime header reads from the affected task subtree. */
-        runtimeTab.RefreshTaskMetrics(pendingTaskIds);
-        if (ReferenceEquals(SelectedRuntimeTab, runtimeTab))
-        {
-            RaisePropertyChanged(nameof(SelectedRuntimeMetrics));
-        }
-    }
-
-    /// <summary>
-    /// Drops any queued task-state flush for a runtime tab that is being cleared or removed.
-    /// </summary>
-    private void RemovePendingTaskStateChanges(RuntimeWorkspaceTabViewModel runtimeTab)
-    {
-        lock (_pendingTaskStateSyncRoot)
-        {
-            _pendingTaskStateChanges.Remove(runtimeTab);
-            _taskStateFlushQueuedTabs.Remove(runtimeTab);
-        }
+        RefreshTaskMetrics(runtimeTab, pendingTaskIds);
     }
 
     /// <summary>
@@ -790,65 +719,28 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     /// </summary>
     private void EnqueuePendingGraphRefresh(RuntimeWorkspaceTabViewModel runtimeTab)
     {
-        bool shouldPostRefresh;
         lock (_pendingGraphRefreshSyncRoot)
         {
-            shouldPostRefresh = _pendingGraphRefreshTabs.Add(runtimeTab);
-        }
-
-        if (!shouldPostRefresh)
-        {
-            return;
+            if (!_pendingGraphRefreshTabs.Add(runtimeTab))
+            {
+                return;
+            }
         }
 
         Dispatcher.UIThread.Post(() =>
         {
             lock (_pendingGraphRefreshSyncRoot)
             {
-                if (!_pendingGraphRefreshTabs.Remove(runtimeTab))
-                {
-                    return;
-                }
+                _pendingGraphRefreshTabs.Remove(runtimeTab);
             }
 
-            /* Closing a tab removes its session before the posted callback runs. Re-check that the tab still owns a live
-               attached session so queued refreshes quietly disappear instead of rebuilding a tab that no longer exists. */
-            if (!_attachedSessions.ContainsKey(runtimeTab))
+            /* The tab can close before the posted callback runs. Re-check that the workspace still has the tab so queued
+               refreshes quietly disappear instead of rebuilding a tab that no longer exists. */
+            if (RuntimeTabs.Contains(runtimeTab))
             {
-                return;
+                RefreshRuntimeSessionGraph(runtimeTab);
             }
-
-            RefreshRuntimeSessionGraph(runtimeTab);
         });
-    }
-
-    /// <summary>
-    /// Drops any queued structural graph refresh for a runtime tab that is being torn down.
-    /// </summary>
-    private void RemovePendingGraphRefresh(RuntimeWorkspaceTabViewModel runtimeTab)
-    {
-        lock (_pendingGraphRefreshSyncRoot)
-        {
-            _pendingGraphRefreshTabs.Remove(runtimeTab);
-        }
-    }
-
-    /// <summary>
-    /// Seeds the application-log tab from the shared process-wide log stream and keeps listening for new lines.
-    /// </summary>
-    private void AttachApplicationLogStream()
-    {
-        HookGraphSelection(ApplicationLogTab);
-        AttachLogStream(ApplicationLogTab, ApplicationLogService.LogStream);
-    }
-
-    /// <summary>
-    /// Attaches the aggregate log stream for one execution session. Task and subtree views are rebuilt by filtering the
-    /// session-wide stream so hierarchical selections stay correct even when descendant tasks are created dynamically.
-    /// </summary>
-    private void AttachSessionLogs(RuntimeWorkspaceTabViewModel runtimeTab, RuntimeExecutionSession session)
-    {
-        AttachLogStream(runtimeTab, session.Logs.Stream);
     }
 
     /// <summary>
@@ -895,34 +787,25 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
             .SetTag("tab.title", runtimeTab.Title)
             .SetTag("tab.kind", runtimeTab.Kind.ToString());
 
+        string logSource;
+        int selectedTaskCount;
+        int sessionEntryCount;
+        IReadOnlyList<LogEvent> visibleEntries;
         if (runtimeTab.IsApplicationLog)
         {
-            List<LogEvent> applicationEntries = ApplicationLogService.LogStream.Entries
+            visibleEntries = ApplicationLogService.LogStream.Entries
                 .Where(entry => ApplicationLogThresholdSettings.AllowsDisplay(LogLevelInterop.ToMicrosoftLogLevel(entry.Level)))
                 .ToList();
-            activity.SetTag("log.source", "application")
-                .SetTag("selected.task.count", 0)
-                .SetTag("session.entry.count", applicationEntries.Count)
-                .SetTag("visible.entry.count", applicationEntries.Count);
-            runtimeTab.SetSelectedLogEntries(applicationEntries);
-            return;
+            logSource = "application";
+            selectedTaskCount = 0;
+            sessionEntryCount = visibleEntries.Count;
         }
-
-        if (runtimeTab.Session == null)
+        else
         {
-            activity.SetTag("log.source", "none")
-                .SetTag("selected.task.count", 0)
-                .SetTag("session.entry.count", 0)
-                .SetTag("visible.entry.count", 0);
-            runtimeTab.SetSelectedLogEntries(Array.Empty<LogEvent>());
-            return;
+            sessionEntryCount = runtimeTab.Session?.Logs.Stream.Entries.Count ?? 0;
+            visibleEntries = runtimeTab.GetSelectedScopedLogEntries(out logSource, out selectedTaskCount);
         }
 
-        int sessionEntryCount = runtimeTab.Session.Logs.Stream.Entries.Count;
-        IReadOnlyList<LogEvent> visibleEntries = runtimeTab.GetSelectedScopedLogEntries(
-            applyActiveFilters: true,
-            out string logSource,
-            out int selectedTaskCount);
         activity.SetTag("log.source", logSource)
             .SetTag("selected.task.count", selectedTaskCount)
             .SetTag("session.entry.count", sessionEntryCount)
@@ -998,15 +881,28 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     /// </summary>
     private void HandlePendingLogFlushTimerTick(object? sender, EventArgs e)
     {
-        Dictionary<RuntimeWorkspaceTabViewModel, List<LogEvent>> pendingEntriesByTab = DrainPendingLogEntries(out bool hasMorePendingEntries);
-        foreach ((RuntimeWorkspaceTabViewModel runtimeTab, List<LogEvent> pendingEntries) in pendingEntriesByTab)
+        RuntimeWorkspaceTabViewModel? runtimeTab = SelectedRuntimeTab;
+        List<LogEvent> pendingEntries = new();
+        bool hasMorePendingEntries = false;
+        lock (_pendingLogSyncRoot)
         {
-            // Hidden tabs read their complete authoritative stream when selected, so their drained UI batches need no work.
-            if (!ReferenceEquals(SelectedRuntimeTab, runtimeTab))
+            Queue<LogEvent>? selectedQueue = runtimeTab == null ? null : _pendingLogEntries.GetValueOrDefault(runtimeTab);
+            // Hidden tabs read their complete authoritative stream when selected, so their queued rows need no work.
+            _pendingLogEntries.Clear();
+            while (pendingEntries.Count < MaxLogEntriesPerFlush && selectedQueue?.TryDequeue(out LogEvent? entry) == true)
             {
-                continue;
+                pendingEntries.Add(entry);
             }
 
+            if (selectedQueue?.Count > 0)
+            {
+                hasMorePendingEntries = true;
+                _pendingLogEntries[runtimeTab!] = selectedQueue;
+            }
+        }
+
+        if (runtimeTab != null && pendingEntries.Count > 0)
+        {
             using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionWorkspace.AppendSelectedLogEntries")
                 .SetTag("tab.id", runtimeTab.Id)
                 .SetTag("tab.title", runtimeTab.Title)
@@ -1031,61 +927,6 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Drains bounded tab-local event batches while preserving each source stream's queued order.
-    /// </summary>
-    private Dictionary<RuntimeWorkspaceTabViewModel, List<LogEvent>> DrainPendingLogEntries(out bool hasMorePendingEntries)
-    {
-        Dictionary<RuntimeWorkspaceTabViewModel, List<LogEvent>> drainedEntries = new();
-        lock (_pendingLogSyncRoot)
-        {
-            int remainingBudget = MaxLogEntriesPerFlush;
-            foreach ((RuntimeWorkspaceTabViewModel runtimeTab, Queue<LogEvent> pendingEntries) in _pendingLogEntries.ToList())
-            {
-                if (remainingBudget == 0)
-                {
-                    break;
-                }
-
-                int entriesToDrain = Math.Min(remainingBudget, pendingEntries.Count);
-                if (entriesToDrain == 0)
-                {
-                    continue;
-                }
-
-                List<LogEvent> tabEntries = new(entriesToDrain);
-                for (int index = 0; index < entriesToDrain; index++)
-                {
-                    tabEntries.Add(pendingEntries.Dequeue());
-                }
-
-                drainedEntries[runtimeTab] = tabEntries;
-                if (pendingEntries.Count == 0)
-                {
-                    _pendingLogEntries.Remove(runtimeTab);
-                }
-
-                remainingBudget -= entriesToDrain;
-            }
-
-            hasMorePendingEntries = _pendingLogEntries.Count > 0;
-        }
-
-        return drainedEntries;
-    }
-
-    /// <summary>
-    /// Creates one activity for a dispatcher-posted callback and records how long the work sat in the UI queue before it ran.
-    /// </summary>
-    private static PerformanceActivityScope CreateDispatcherPostedActivity(string activityName, RuntimeWorkspaceTabViewModel runtimeTab, DateTime postedAtUtc, Func<PerformanceActivityScope, PerformanceActivityScope>? extraTags = null)
-    {
-        PerformanceActivityScope activity = PerformanceTelemetry.StartActivity(activityName)
-            .SetTag("tab.id", runtimeTab.Id)
-            .SetTag("tab.title", runtimeTab.Title)
-            .SetTag("dispatch.queue.delay_ms", (DateTime.UtcNow - postedAtUtc).TotalMilliseconds.ToString("0"));
-        return extraTags != null ? extraTags(activity) : activity;
-    }
-
-    /// <summary>
     /// Refreshes the visible session durations once per second while any runtime session remains active.
     /// </summary>
     private void HandleRuntimeDurationTimerTick(object? sender, EventArgs e)
@@ -1093,8 +934,7 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
         /* The selected TIME pill and graph metric strips now come from live session task timings rather than from log
            activity. Refresh them once per second while any execution session remains active so long-running tasks keep
            counting up even during quiet periods with no new output. */
-        List<RuntimeWorkspaceTabViewModel> runtimeTabs = RuntimeTabs.Where(tab => tab.Session != null).ToList();
-        int runningTabCount = runtimeTabs.Count(tab => tab.IsRunning);
+        List<RuntimeWorkspaceTabViewModel> runningTabs = RuntimeTabs.Where(tab => tab.IsRunning).ToList();
         if (SelectedRuntimeTab?.Session != null)
         {
             SelectedRuntimeTab.RefreshLiveTaskDurations();
@@ -1103,66 +943,51 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
 
         /* The sidebar shows the total duration of every session. Refresh only the root task of the sessions that are not
            selected, because none of their other tasks are visible. */
-        foreach (RuntimeWorkspaceTabViewModel tab in runtimeTabs.Where(tab => tab.IsRunning && !ReferenceEquals(tab, SelectedRuntimeTab)))
+        foreach (RuntimeWorkspaceTabViewModel tab in runningTabs.Where(tab => !ReferenceEquals(tab, SelectedRuntimeTab)))
         {
             tab.RefreshTaskMetrics(new[] { tab.RootTask.Id });
         }
 
-        bool shouldStopTimer = runningTabCount == 0;
-        if (shouldStopTimer)
+        if (runningTabs.Count == 0)
         {
             _runtimeDurationTimer.Stop();
         }
     }
 
     /// <summary>
-    /// Forwards the currently selected tab's property changes into the workspace-level derived-property invalidation path.
-    /// </summary>
-    private void HandleObservedRuntimeTabPropertyChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        HandleSelectedRuntimeTabPropertyChanged(e.PropertyName);
-    }
-
-    /// <summary>
     /// Mirrors selected runtime-tab property changes into the derived workspace properties used by the active bindings.
     /// </summary>
-    private void HandleSelectedRuntimeTabPropertyChanged(string? propertyName)
+    private void HandleSelectedRuntimeTabPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ExecutionWorkspace.HandleSelectedRuntimeTabPropertyChanged")
-            .SetTag("property.name", propertyName ?? string.Empty);
-        if (string.IsNullOrWhiteSpace(propertyName))
+            .SetTag("property.name", e.PropertyName ?? string.Empty);
+        switch (e.PropertyName)
         {
-            activity.SetTag("action", "RaiseSelectionStateChanged");
-            RaiseSelectionStateChanged();
-            return;
+            // A blank name means that every property of the tab changed.
+            case var propertyName when string.IsNullOrWhiteSpace(propertyName):
+                activity.SetTag("action", "RaiseSelectionStateChanged");
+                RaiseSelectionStateChanged();
+                break;
+            case nameof(RuntimeWorkspaceTabViewModel.SelectedLogEntries):
+                activity.SetTag("action", "RaiseSelectedRuntimeLogEntries");
+                RaiseSelectedRuntimeLogStateChanged();
+                break;
+            case nameof(RuntimeWorkspaceTabViewModel.IsWarningLogFilterActive):
+            case nameof(RuntimeWorkspaceTabViewModel.IsErrorLogFilterActive):
+                activity.SetTag("action", "RaiseSelectedRuntimeSeverityFilters");
+                RaiseWorkspaceProperties(
+                    "ExecutionWorkspace.RaiseSelectedRuntimeSeverityFilters",
+                    nameof(IsSelectedRuntimeWarningLogFilterActive),
+                    nameof(IsSelectedRuntimeErrorLogFilterActive));
+                break;
+            case nameof(RuntimeWorkspaceTabViewModel.IsRunning):
+                activity.SetTag("action", "RaiseSelectedRuntimeHeaderState");
+                RaiseSelectedRuntimeHeaderStateChanged();
+                break;
+            default:
+                activity.SetTag("action", "NoWorkspaceDerivedChange");
+                break;
         }
-
-        if (string.Equals(propertyName, nameof(RuntimeWorkspaceTabViewModel.SelectedLogEntries), StringComparison.Ordinal))
-        {
-            activity.SetTag("action", "RaiseSelectedRuntimeLogEntries");
-            RaiseSelectedRuntimeLogStateChanged();
-            return;
-        }
-
-        if (string.Equals(propertyName, nameof(RuntimeWorkspaceTabViewModel.IsWarningLogFilterActive), StringComparison.Ordinal) ||
-            string.Equals(propertyName, nameof(RuntimeWorkspaceTabViewModel.IsErrorLogFilterActive), StringComparison.Ordinal))
-        {
-            activity.SetTag("action", "RaiseSelectedRuntimeSeverityFilters");
-            RaiseWorkspaceProperties(
-                "ExecutionWorkspace.RaiseSelectedRuntimeSeverityFilters",
-                nameof(IsSelectedRuntimeWarningLogFilterActive),
-                nameof(IsSelectedRuntimeErrorLogFilterActive));
-            return;
-        }
-
-        if (string.Equals(propertyName, nameof(RuntimeWorkspaceTabViewModel.IsRunning), StringComparison.Ordinal))
-        {
-            activity.SetTag("action", "RaiseSelectedRuntimeHeaderState");
-            RaiseSelectedRuntimeHeaderStateChanged();
-            return;
-        }
-
-        activity.SetTag("action", "NoWorkspaceDerivedChange");
     }
 
     /// <summary>
@@ -1242,49 +1067,6 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Creates the permanent workspace tab used for application-level logs.
-    /// </summary>
-    private RuntimeWorkspaceTabViewModel CreateApplicationLogTab()
-    {
-        return new RuntimeWorkspaceTabViewModel(
-            id: "application-log",
-            title: "App Log",
-            subtitle: string.Empty,
-            kind: RuntimeWorkspaceTabKind.ApplicationLog,
-            presentation: new RuntimeWorkspaceTabPresentation(showGraph: false, showLog: true, showRuntimeMetrics: false),
-            graph: CreateExecutionGraphViewModel());
-    }
-
-    /// <summary>
-    /// Creates the permanent workspace tab used for the application settings.
-    /// </summary>
-    private RuntimeWorkspaceTabViewModel CreateSettingsTab()
-    {
-        return new RuntimeWorkspaceTabViewModel(
-            id: "settings",
-            title: "Settings",
-            subtitle: string.Empty,
-            kind: RuntimeWorkspaceTabKind.Settings,
-            presentation: new RuntimeWorkspaceTabPresentation(showGraph: false, showLog: false, showRuntimeMetrics: false),
-            graph: CreateExecutionGraphViewModel());
-    }
-
-    /// <summary>
-    /// Creates the permanent plan-preview workspace tab.
-    /// </summary>
-    private RuntimeWorkspaceTabViewModel CreatePlanPreviewTab()
-    {
-        RuntimeWorkspaceTabViewModel planTab = new(
-            id: "plan-preview",
-            title: "Plan",
-            subtitle: "Current selection preview",
-            kind: RuntimeWorkspaceTabKind.PlanPreview,
-            presentation: new RuntimeWorkspaceTabPresentation(showGraph: true, showLog: false, showRuntimeMetrics: false),
-            graph: CreateExecutionGraphViewModel());
-        return planTab;
-    }
-
-    /// <summary>
     /// Creates one graph view model that starts with the current global hidden-task reveal preference.
     /// </summary>
     private ExecutionGraphViewModel CreateExecutionGraphViewModel()
@@ -1299,15 +1081,9 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
     /// </summary>
     private void HandleApplicationSettingsChanged(object? sender, PropertyChangedEventArgs e)
     {
-        bool propertyMatches(string propertyName)
-        {
-            return string.Equals(e.PropertyName, propertyName, StringComparison.Ordinal);
-        }
-
-        bool propertyNameSpecified = !string.IsNullOrWhiteSpace(e.PropertyName);
-        bool revealHiddenTasksChanged = !propertyNameSpecified || propertyMatches(nameof(LocalAutomation.Application.ApplicationSettings.RevealHiddenTasks));
-        bool displayLogLevelChanged = !propertyNameSpecified || propertyMatches(nameof(LocalAutomation.Application.ApplicationSettings.DisplayMinimumLogLevel));
-        if (!revealHiddenTasksChanged && !displayLogLevelChanged)
+        // A blank name means that every setting changed.
+        bool displayLogLevelChanged = string.IsNullOrWhiteSpace(e.PropertyName) || e.PropertyName == nameof(ApplicationSettings.DisplayMinimumLogLevel);
+        if (!displayLogLevelChanged && e.PropertyName != nameof(ApplicationSettings.RevealHiddenTasks))
         {
             return;
         }
@@ -1315,11 +1091,8 @@ public sealed class ExecutionWorkspaceViewModel : ViewModelBase
         bool revealHiddenTasks = _applicationSettingsService.Settings.RevealHiddenTasks;
         foreach (RuntimeWorkspaceTabViewModel tab in RuntimeTabs)
         {
-            if (revealHiddenTasksChanged)
-            {
-                tab.Graph.SetRevealHiddenTasks(revealHiddenTasks);
-            }
-
+            // The graph rebuilds only when this preference differs from its current value.
+            tab.Graph.SetRevealHiddenTasks(revealHiddenTasks);
             if (displayLogLevelChanged && tab.ShowsLog)
             {
                 RebuildTabSelectedLogEntries(tab);

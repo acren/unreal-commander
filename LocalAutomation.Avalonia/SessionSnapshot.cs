@@ -51,42 +51,6 @@ public sealed class SessionSnapshot
     /// </summary>
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public Dictionary<string, string?> SelectedOperationIdsByTargetType { get; set; } = new();
-
-    /// <summary>
-    /// Gets the remembered selected operation identifiers keyed by typed target type ids for in-memory business logic.
-    /// </summary>
-    [JsonIgnore]
-    public Dictionary<TargetTypeId, OperationId?> TypedSelectedOperationIdsByTargetType
-    {
-        get
-        {
-            Dictionary<TargetTypeId, OperationId?> typedValues = new();
-            foreach ((string targetTypeId, string? operationId) in SelectedOperationIdsByTargetType)
-            {
-                if (string.IsNullOrWhiteSpace(targetTypeId))
-                {
-                    continue;
-                }
-
-                typedValues[new TargetTypeId(targetTypeId)] = OperationId.FromNullable(operationId);
-            }
-
-            return typedValues;
-        }
-        set
-        {
-            SelectedOperationIdsByTargetType = new Dictionary<string, string?>();
-            if (value == null)
-            {
-                return;
-            }
-
-            foreach ((TargetTypeId targetTypeId, OperationId? operationId) in value)
-            {
-                SelectedOperationIdsByTargetType[targetTypeId.Value] = operationId?.Value;
-            }
-        }
-    }
 }
 
 /// <summary>

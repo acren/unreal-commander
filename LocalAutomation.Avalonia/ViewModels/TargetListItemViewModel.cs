@@ -12,7 +12,6 @@ namespace LocalAutomation.Avalonia.ViewModels;
 /// </summary>
 public sealed class TargetListItemViewModel : ViewModelBase
 {
-    private readonly TargetDiscoveryService _targets;
     // Backs the read-only session list so every membership change also maintains the running-state subscription.
     private readonly ObservableCollection<RuntimeWorkspaceTabViewModel> _sessions = new();
     private bool _isSelected;
@@ -22,8 +21,8 @@ public sealed class TargetListItemViewModel : ViewModelBase
     /// </summary>
     public TargetListItemViewModel(TargetDiscoveryService targets, IOperationTarget target)
     {
-        _targets = targets ?? throw new ArgumentNullException(nameof(targets));
-        if (!_targets.IsTarget(target))
+        ArgumentNullException.ThrowIfNull(targets);
+        if (!targets.IsTarget(target))
         {
             // Keep host-facing validation errors aligned with the active launcher identity so shell-specific UIs do not leak
             // the generic LocalAutomation product name in user-visible diagnostics.
@@ -42,17 +41,17 @@ public sealed class TargetListItemViewModel : ViewModelBase
     /// <summary>
     /// Gets the display name shown in the target list.
     /// </summary>
-    public string DisplayName => _targets.GetDisplayName(Target);
+    public string DisplayName => Target.DisplayName;
 
     /// <summary>
     /// Gets the target type label shown in summaries and list rows.
     /// </summary>
-    public string TypeName => _targets.GetTypeName(Target);
+    public string TypeName => Target.TypeName;
 
     /// <summary>
     /// Gets the filesystem path or location backing the target.
     /// </summary>
-    public string TargetPath => _targets.GetTargetPath(Target);
+    public string TargetPath => Target.TargetPath;
 
     /// <summary>
     /// Gets the open execution sessions started for this target, newest first.

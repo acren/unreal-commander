@@ -4,6 +4,7 @@ using LocalAutomation.Application;
 using LocalAutomation.Avalonia.Collections;
 using LocalAutomation.Core;
 using LocalAutomation.Runtime;
+using Microsoft.Extensions.Logging;
 using Serilog.Events;
 using RuntimeExecutionSession = LocalAutomation.Runtime.ExecutionSession;
 using RuntimeExecutionTask = LocalAutomation.Runtime.ExecutionTask;
@@ -28,18 +29,18 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
     private readonly HashSet<LogEvent> _selectedLogEvents = new(ReferenceEqualityComparer.Instance);
     // Publishes bursty live output as one collection-add notification per dispatcher batch.
     private RangeObservableCollection<LogEntryViewModel> _selectedLogEntries = new();
+    // Holds the shared task view models of this tab, which the graph nodes wrap.
     private readonly Dictionary<RuntimeExecutionTaskId, ExecutionTaskViewModel> _tasksById = new();
 
     /// <summary>
     /// Creates a workspace tab with the provided graph and optional execution session.
     /// </summary>
-    public RuntimeWorkspaceTabViewModel(string id, string title, string subtitle, RuntimeWorkspaceTabKind kind, RuntimeWorkspaceTabPresentation presentation, ExecutionGraphViewModel graph, RuntimeExecutionSession? session = null)
+    public RuntimeWorkspaceTabViewModel(string id, string title, string subtitle, RuntimeWorkspaceTabKind kind, ExecutionGraphViewModel graph, RuntimeExecutionSession? session = null)
     {
         Id = id ?? throw new ArgumentNullException(nameof(id));
         Title = title ?? throw new ArgumentNullException(nameof(title));
         Subtitle = subtitle ?? throw new ArgumentNullException(nameof(subtitle));
         Kind = kind;
-        Presentation = presentation ?? throw new ArgumentNullException(nameof(presentation));
         Graph = graph ?? throw new ArgumentNullException(nameof(graph));
         Session = session;
 
@@ -69,11 +70,6 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
     public RuntimeWorkspaceTabKind Kind { get; }
 
     /// <summary>
-    /// Gets the presentation profile used by the runtime workspace view.
-    /// </summary>
-    public RuntimeWorkspaceTabPresentation Presentation { get; }
-
-    /// <summary>
     /// Gets the graph view model rendered inside the tab.
     /// </summary>
     public ExecutionGraphViewModel Graph { get; }
@@ -87,11 +83,6 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
     /// Gets the durable log file path for execution-session tabs when disk logging is available.
     /// </summary>
     public string? SessionLogFilePath => Session?.LogFilePath;
-
-    /// <summary>
-    /// Gets the shared task view models for this tab, keyed by execution task id.
-    /// </summary>
-    public IReadOnlyDictionary<RuntimeExecutionTaskId, ExecutionTaskViewModel> TasksById => _tasksById;
 
     /// <summary>
     /// Gets the log entries currently shown in the details pane for the selected graph node or current tab-wide log view.
@@ -163,17 +154,17 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
     /// <summary>
     /// Gets whether this tab should render the execution graph pane.
     /// </summary>
-    public bool ShowsGraph => Presentation.ShowGraph;
+    public bool ShowsGraph => Kind is RuntimeWorkspaceTabKind.PlanPreview or RuntimeWorkspaceTabKind.ExecutionSession;
 
     /// <summary>
     /// Gets whether this tab should render the log pane.
     /// </summary>
-    public bool ShowsLog => Presentation.ShowLog;
+    public bool ShowsLog => Kind is RuntimeWorkspaceTabKind.ApplicationLog or RuntimeWorkspaceTabKind.ExecutionSession;
 
     /// <summary>
     /// Gets whether the selected-tab metrics should be shown for this tab.
     /// </summary>
-    public bool ShowsRuntimeMetrics => Presentation.ShowRuntimeMetrics;
+    public bool ShowsRuntimeMetrics => Kind == RuntimeWorkspaceTabKind.ExecutionSession;
 
     /// <summary>
     /// Gets the semantic status rendered by the shared status-indicator control.
@@ -215,10 +206,10 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Returns the raw session-log entries visible for the current graph selection, optionally applying the tab's active
-    /// severity filters.
+    /// Returns the raw session-log entries visible for the current graph selection under the display threshold and the
+    /// tab's active severity filters. A tab without a session has the log source "none" and no entries.
     /// </summary>
-    public IReadOnlyList<LogEvent> GetSelectedScopedLogEntries(bool applyActiveFilters, out string logSource, out int selectedTaskCount)
+    public IReadOnlyList<LogEvent> GetSelectedScopedLogEntries(out string logSource, out int selectedTaskCount)
     {
         if (Session == null)
         {
@@ -228,15 +219,9 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
         }
 
         IReadOnlyList<RuntimeExecutionTaskId> selectedTaskIds = Graph.GetSelectedLogTaskIds();
-        IReadOnlyList<LogEvent> scopedEntries = Session.Logs.GetScopedEvents(selectedTaskIds);
         logSource = selectedTaskIds.Count == 0 ? "session" : "selection";
         selectedTaskCount = selectedTaskIds.Count;
-        if (!applyActiveFilters)
-        {
-            return scopedEntries;
-        }
-
-        return scopedEntries
+        return Session.Logs.GetScopedEvents(selectedTaskIds)
             .Where(MatchesActiveLogFilters)
             .ToList();
     }
@@ -278,12 +263,7 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
         /* Runtime graph refreshes often add only a few child tasks at a time. Reuse existing task view models for stable
            task ids so structural refreshes do not resubscribe every visible task and force avoidable UI churn. */
         List<RuntimeExecutionTask> materializedTasks = tasks?.ToList() ?? new List<RuntimeExecutionTask>();
-        HashSet<RuntimeExecutionTaskId> incomingTaskIds = materializedTasks.Select(task => task.Id).ToHashSet();
-        List<RuntimeExecutionTaskId> removedTaskIds = _tasksById.Keys
-            .Where(taskId => !incomingTaskIds.Contains(taskId))
-            .ToList();
-
-        foreach (RuntimeExecutionTaskId removedTaskId in removedTaskIds)
+        foreach (RuntimeExecutionTaskId removedTaskId in _tasksById.Keys.Except(materializedTasks.Select(task => task.Id)).ToList())
         {
             _tasksById[removedTaskId].Dispose();
             _tasksById.Remove(removedTaskId);
@@ -291,35 +271,24 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
 
         foreach (RuntimeExecutionTask task in materializedTasks)
         {
-            if (_tasksById.ContainsKey(task.Id))
+            if (!_tasksById.ContainsKey(task.Id))
             {
-                continue;
+                _tasksById[task.Id] = new ExecutionTaskViewModel(task);
             }
-
-            _tasksById[task.Id] = new ExecutionTaskViewModel(task);
         }
     }
 
     /// <summary>
-    /// Rebuilds all stored task metrics from the current runtime snapshot owned by the live execution tasks.
+    /// Rebuilds all stored task metrics from the current runtime snapshot owned by the live execution tasks. Without a
+    /// session the metrics are empty.
     /// </summary>
-    public void RebuildMetricsFromSession(DateTimeOffset? now = null)
+    public void RebuildMetricsFromSession()
     {
-        if (Session == null)
-        {
-            foreach (ExecutionTaskViewModel task in _tasksById.Values)
-            {
-                task.SetMetrics(RuntimeExecutionTaskMetrics.Empty);
-            }
-
-            return;
-        }
-
-        DateTimeOffset timestampNow = now ?? DateTimeOffset.Now;
+        // One shared timestamp keeps the durations of all tasks consistent.
+        DateTimeOffset now = DateTimeOffset.Now;
         foreach (ExecutionTaskViewModel task in _tasksById.Values)
         {
-            RuntimeExecutionTaskMetrics metrics = Session.GetTaskMetrics(task.Id, timestampNow);
-            task.SetMetrics(metrics);
+            task.SetMetrics(Session?.GetTaskMetrics(task.Id, now) ?? RuntimeExecutionTaskMetrics.Empty);
         }
     }
 
@@ -327,7 +296,7 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
     /// Refreshes the stored runtime metrics for the specified tasks and their ancestors after runtime state or log
     /// changes.
     /// </summary>
-    public void RefreshTaskMetrics(IEnumerable<RuntimeExecutionTaskId> taskIds, DateTimeOffset? now = null)
+    public void RefreshTaskMetrics(IEnumerable<RuntimeExecutionTaskId> taskIds)
     {
         List<RuntimeExecutionTaskId> requestedTaskIds = taskIds?.ToList() ?? new List<RuntimeExecutionTaskId>();
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("RuntimeWorkspaceTab.RefreshTaskMetrics")
@@ -342,7 +311,8 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
             return;
         }
 
-        DateTimeOffset timestampNow = now ?? DateTimeOffset.Now;
+        // One shared timestamp keeps the durations of all refreshed tasks consistent.
+        DateTimeOffset now = DateTimeOffset.Now;
         HashSet<RuntimeExecutionTaskId> refreshedTaskIds = new();
         foreach (RuntimeExecutionTaskId taskId in requestedTaskIds)
         {
@@ -356,7 +326,7 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
             {
                 if (_tasksById.TryGetValue(currentTask.Id, out ExecutionTaskViewModel? currentTaskViewModel))
                 {
-                    currentTaskViewModel.SetMetrics(Session.GetTaskMetrics(currentTask.Id, timestampNow));
+                    currentTaskViewModel.SetMetrics(Session.GetTaskMetrics(currentTask.Id, now));
                 }
 
                 currentTask = currentTask.Parent;
@@ -374,13 +344,10 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
         List<LogEntryViewModel> rows = new();
         foreach (LogEvent entry in entries)
         {
-            if (_selectedLogEvents.Contains(entry))
+            if (_selectedLogEvents.Add(entry))
             {
-                continue;
+                rows.Add(new LogEntryViewModel(entry));
             }
-
-            rows.Add(new LogEntryViewModel(entry));
-            _selectedLogEvents.Add(entry);
         }
 
         return rows;
@@ -407,34 +374,24 @@ public sealed class RuntimeWorkspaceTabViewModel : ViewModelBase
     /// </summary>
     private bool MatchesActiveLogFilters(LogEvent entry)
     {
-        Microsoft.Extensions.Logging.LogLevel logLevel = LogLevelInterop.ToMicrosoftLogLevel(entry.Level);
-        if (!ApplicationLogThresholdSettings.AllowsDisplay(logLevel))
-        {
-            return false;
-        }
+        LogLevel logLevel = LogLevelInterop.ToMicrosoftLogLevel(entry.Level);
 
-        bool warningFilterActive = IsWarningLogFilterActive;
-        bool errorFilterActive = IsErrorLogFilterActive;
-        if (!warningFilterActive && !errorFilterActive)
-        {
-            return true;
-        }
-
-        bool matchesWarning = warningFilterActive && logLevel == Microsoft.Extensions.Logging.LogLevel.Warning;
-        bool matchesError = errorFilterActive && (logLevel == Microsoft.Extensions.Logging.LogLevel.Error || logLevel == Microsoft.Extensions.Logging.LogLevel.Critical);
-        return matchesWarning || matchesError;
+        /* Without an active severity filter, only the display threshold applies. Unknown event levels map to
+           LogLevel.None, so the error filter names its levels instead of using a minimum. */
+        bool matchesSeverity = (!IsWarningLogFilterActive && !IsErrorLogFilterActive) ||
+            (IsWarningLogFilterActive && logLevel == LogLevel.Warning) ||
+            (IsErrorLogFilterActive && logLevel is LogLevel.Error or LogLevel.Critical);
+        return matchesSeverity && ApplicationLogThresholdSettings.AllowsDisplay(logLevel);
     }
 
     /// <summary>
     /// Refreshes metrics for tasks whose lifecycle duration can still advance according to the runtime snapshot.
     /// </summary>
-    public void RefreshLiveTaskDurations(DateTimeOffset? now = null)
+    public void RefreshLiveTaskDurations()
     {
-        RefreshTaskMetrics(
-            _tasksById.Values
-                .Where(task => task.Task.StartedAt != null && task.Task.FinishedAt == null)
-                .Select(task => task.Id),
-            now);
+        RefreshTaskMetrics(_tasksById.Values
+            .Where(task => task.Task.StartedAt != null && task.Task.FinishedAt == null)
+            .Select(task => task.Id));
     }
 
     /// <summary>

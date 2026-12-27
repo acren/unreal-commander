@@ -102,8 +102,8 @@ public sealed class TargetPanelViewModel : ViewModelBase
             }
 
             TargetListItemViewModel? existingTarget = Targets.FirstOrDefault(item =>
-                string.Equals(item.TargetPath, _targets.GetTargetPath(createdTarget), StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(item.TypeName, _targets.GetTypeName(createdTarget), StringComparison.Ordinal));
+                string.Equals(item.TargetPath, createdTarget.TargetPath, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(item.TypeName, createdTarget.TypeName, StringComparison.Ordinal));
 
             if (existingTarget != null)
             {
@@ -114,10 +114,10 @@ public sealed class TargetPanelViewModel : ViewModelBase
             }
 
             TargetListItemViewModel targetItem = new(_targets, createdTarget);
-            AddTargetItem(targetItem);
+            Targets.Add(targetItem);
             SelectedTarget = targetItem;
             NewTargetPath = string.Empty;
-            _setStatus($"Added {_targets.GetTypeName(createdTarget).ToLowerInvariant()} target '{_targets.GetDisplayName(createdTarget)}'.");
+            _setStatus($"Added {createdTarget.TypeName.ToLowerInvariant()} target '{createdTarget.DisplayName}'.");
             _handleTargetsChanged();
             return true;
         }
@@ -133,10 +133,7 @@ public sealed class TargetPanelViewModel : ViewModelBase
     /// </summary>
     public void RemoveTarget(TargetListItemViewModel targetItem)
     {
-        if (targetItem == null)
-        {
-            throw new ArgumentNullException(nameof(targetItem));
-        }
+        ArgumentNullException.ThrowIfNull(targetItem);
 
         int removedIndex = Targets.IndexOf(targetItem);
         if (removedIndex < 0)
@@ -154,30 +151,6 @@ public sealed class TargetPanelViewModel : ViewModelBase
             ? $"Removed target '{targetItem.DisplayName}'. Add another target path to continue."
             : $"Removed target '{targetItem.DisplayName}'.");
         _handleTargetsChanged();
-    }
-
-    /// <summary>
-    /// Executes one of the currently available target actions.
-    /// </summary>
-    public void ExecuteTargetAction(TargetContextActionViewModel? action)
-    {
-        action?.Execute();
-    }
-
-    /// <summary>
-    /// Reports a target-panel-specific status message through the shared shell logger.
-    /// </summary>
-    public void SetStatus(string message)
-    {
-        _setStatus(message);
-    }
-
-    /// <summary>
-    /// Adds a restored or newly created target row to the target list.
-    /// </summary>
-    public void AddTargetItem(TargetListItemViewModel targetItem)
-    {
-        Targets.Add(targetItem);
     }
 
     /// <summary>
