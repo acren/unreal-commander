@@ -9,7 +9,6 @@
     <UserControl.Resources>
         <conv:DurationTextConverter x:Key="DurationTextConverter" />
         <conv:DepthToIndentConverter x:Key="DepthToIndentConverter" />
-        <conv:TaskStatusNeedsLabelConverter x:Key="TaskStatusNeedsLabelConverter" />
 
         <!-- Every table action runs on press. A run that inserts tasks rebuilds the rows, so a control can disappear before
              the pointer is released and a click on release would be lost.
@@ -20,20 +19,32 @@
             <Panel>
                 <Button Classes="task-cell"
                         Classes.selected="{Binding IsSelected}"
-                        ToolTip.Tip="{Binding Task.DisplayStatus}"
                         ClickMode="Press"
                         Loaded="Cell_Loaded"
                         Click="Cell_Click">
+                    <!-- The tooltip always has both the status and the time, because the cell usually shows only one. -->
+                    <ToolTip.Tip>
+                        <MultiBinding Converter="{x:Static conv:TaskCellConverters.Description}">
+                            <Binding Path="Task.DisplayStatus" />
+                            <Binding Path="Task.Metrics.Duration" />
+                        </MultiBinding>
+                    </ToolTip.Tip>
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <controls:StatusIndicator Status="{Binding Task.DisplayStatus}"
-                                                  ShowLabel="{Binding Task.DisplayStatus, Converter={StaticResource TaskStatusNeedsLabelConverter}}"
+                                                  ShowLabel="{Binding Task.DisplayStatus, Converter={x:Static conv:TaskCellConverters.ShowsStatus}}"
                                                   DotSize="6"
                                                   LabelFontSize="12"
                                                   VerticalAlignment="Center" />
                         <TextBlock Text="{Binding Task.Metrics.Duration, Converter={StaticResource DurationTextConverter}}"
-                                   IsVisible="{Binding Task.Metrics.Duration, Converter={x:Static ObjectConverters.IsNotNull}}"
                                    FontSize="12"
-                                   VerticalAlignment="Center" />
+                                   VerticalAlignment="Center">
+                            <TextBlock.IsVisible>
+                                <MultiBinding Converter="{x:Static BoolConverters.And}">
+                                    <Binding Path="Task.DisplayStatus" Converter="{x:Static conv:TaskCellConverters.ShowsTime}" />
+                                    <Binding Path="Task.Metrics.Duration" Converter="{x:Static ObjectConverters.IsNotNull}" />
+                                </MultiBinding>
+                            </TextBlock.IsVisible>
+                        </TextBlock>
                     </StackPanel>
                 </Button>
                 <!-- The counts sit beside the cell button because each one is a button of its own. They show only the

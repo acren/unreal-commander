@@ -67,7 +67,7 @@ public static class ExecutionTaskStatusDisplay
         {
             ExecutionTaskDisplayStatus.Completed => "Done",
             ExecutionTaskDisplayStatus.Queued => "Queued",
-            ExecutionTaskDisplayStatus.AwaitingDependency => "Awaiting dependency",
+            ExecutionTaskDisplayStatus.AwaitingDependency => "Awaiting task",
             ExecutionTaskDisplayStatus.AwaitingLock => "Awaiting lock",
             ExecutionTaskDisplayStatus.Running => "Running",
             ExecutionTaskDisplayStatus.Failed => "Failed",
