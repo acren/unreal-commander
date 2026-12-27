@@ -55,7 +55,8 @@ public partial class ExecutionGraphCanvas : UserControl
     private double _zoom = DefaultZoom;
     private double _panX;
     private double _panY;
-    private bool _hasViewportState;
+    // The graph stays fitted to the viewport until the user pans, zooms, or navigates to a task.
+    private bool _isViewportUserControlled;
     private int _reconciliationCount;
     private NodeWidthUpdatePhase _nodeWidthUpdatePhase;
     private ExecutionGraphNodeContextMenuController? _nodeContextMenuController;
@@ -125,9 +126,9 @@ public partial class ExecutionGraphCanvas : UserControl
         _panX = (metrics.ViewportWidth / 2.0) - (nodeCenterX * _zoom);
         _panY = (metrics.ViewportHeight / 2.0) - (nodeCenterY * _zoom);
 
-        /* Explicit navigation owns this transform, so a queued first-fit or tab-recovery pass must not replace it on the
-           next layout callback. */
-        _hasViewportState = true;
+        /* Explicit navigation owns this transform, so a queued fit or tab-recovery pass must not replace it on the next
+           layout callback. */
+        _isViewportUserControlled = true;
         _pendingViewportAdjustment = false;
         ApplyViewportTransform();
         return true;
@@ -189,7 +190,7 @@ public partial class ExecutionGraphCanvas : UserControl
         _lastPanPoint = currentPoint;
         _panX += delta.X;
         _panY += delta.Y;
-        _hasViewportState = true;
+        _isViewportUserControlled = true;
         ApplyViewportTransform();
         e.Handled = true;
     }
@@ -232,7 +233,7 @@ public partial class ExecutionGraphCanvas : UserControl
         _zoom = newZoom;
         _panX = pointerPosition.X - (worldPoint.X * _zoom);
         _panY = pointerPosition.Y - (worldPoint.Y * _zoom);
-        _hasViewportState = true;
+        _isViewportUserControlled = true;
         ApplyViewportTransform();
         e.Handled = true;
     }
@@ -437,7 +438,7 @@ public partial class ExecutionGraphCanvas : UserControl
         {
             ApplyPendingViewportAdjustment();
             viewportAdjustmentActivity.SetTag("pending.adjustment", _pendingViewportAdjustment)
-                .SetTag("has.viewport_state", _hasViewportState);
+                .SetTag("viewport.user_controlled", _isViewportUserControlled);
         }
     }
 
@@ -513,6 +514,8 @@ public partial class ExecutionGraphCanvas : UserControl
 
             _suppressGraphNotifications = true;
             _observedGraph.Relayout();
+            // Measured widths change the graph bounds, so an automatic fit must follow them.
+            _pendingViewportAdjustment |= !_isViewportUserControlled;
             RenderGraph();
         }
         finally
@@ -1368,8 +1371,9 @@ public partial class ExecutionGraphCanvas : UserControl
     }
 
     /// <summary>
-    /// Applies the pending first-fit or post-switch visibility recovery once the current viewport has its real post-layout
-    /// size, instead of making that decision during an earlier render triggered from the previous tab layout.
+    /// Applies the pending graph fit, or the post-switch visibility recovery after the user moved the view. This waits
+    /// until the current viewport has its real post-layout size, instead of making that decision during an earlier render
+    /// triggered from the previous tab layout.
     /// </summary>
     private void ApplyPendingViewportAdjustment()
     {
@@ -1383,10 +1387,9 @@ public partial class ExecutionGraphCanvas : UserControl
             return;
         }
 
-        if (!_hasViewportState)
+        if (!_isViewportUserControlled)
         {
-            FitGraphToViewportIfNeeded(metrics);
-            _hasViewportState = true;
+            FitGraphToViewport(metrics);
         }
         else
         {
@@ -1398,15 +1401,10 @@ public partial class ExecutionGraphCanvas : UserControl
     }
 
     /// <summary>
-    /// Fits the current graph into the visible viewport the first time a layout is rendered.
+    /// Fits the current graph into the visible viewport.
     /// </summary>
-    private void FitGraphToViewportIfNeeded(ViewportMetrics metrics)
+    private void FitGraphToViewport(ViewportMetrics metrics)
     {
-        if (Math.Abs(_zoom - DefaultZoom) > 0.001 || Math.Abs(_panX) > 0.001 || Math.Abs(_panY) > 0.001)
-        {
-            return;
-        }
-
         double fitZoom = Math.Min(metrics.AvailableWidth / metrics.GraphWidth, metrics.AvailableHeight / metrics.GraphHeight);
         _zoom = Math.Clamp(fitZoom, MinZoom, DefaultZoom);
         _panX = Math.Max(ViewportFitMargin, (metrics.AvailableWidth - (metrics.GraphWidth * _zoom)) / 2.0 + ViewportFitMargin);
