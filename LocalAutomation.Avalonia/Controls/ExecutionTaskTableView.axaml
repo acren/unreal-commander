@@ -70,12 +70,11 @@
     </UserControl.Resources>
 
     <Grid RowDefinitions="Auto,*">
-        <!-- The headings are outside the scroll area, so they stay visible while the rows scroll. -->
+        <!-- The headings are outside the scroll area, so they stay visible while the rows scroll. The left cell is empty,
+             because the host shows its view switch there. The row stays even without columns to keep room for it. -->
         <Border Classes="task-row"
-                Background="{DynamicResource GraphitePanelBrush}"
-                IsVisible="{Binding TaskTable.HasColumns}">
-            <Grid ColumnDefinitions="2*,3*">
-                <TextBlock Text="Task" Classes="panel-title" VerticalAlignment="Center" />
+                Background="{DynamicResource GraphitePanelBrush}">
+            <Grid ColumnDefinitions="2*,3*" MinHeight="52">
                 <ItemsControl Grid.Column="1"
                               ItemsSource="{Binding TaskTable.Columns}"
                               ItemsPanel="{StaticResource CellsPanel}">

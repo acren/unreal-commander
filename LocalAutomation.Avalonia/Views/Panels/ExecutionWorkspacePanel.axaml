@@ -32,9 +32,6 @@
                                 VerticalAlignment="Center"
                                 IsVisible="{Binding ShowSelectedRuntimeMetrics}">
                         <controls:ExecutionMetricsStrip Metrics="{Binding SelectedRuntimeMetrics}" />
-                        <ToggleButton Classes="view-toggle"
-                                      Content="Show graph"
-                                      IsChecked="{Binding IsGraphViewSelected}" />
                         <Button Classes="danger"
                                 Content="Terminate"
                                 Click="Terminate_Click"
@@ -60,15 +57,45 @@
                     <!-- Each task view has its own wrapper, because the views replace the data context that visibility
                          needs. -->
                     <Panel>
-                        <Panel IsVisible="{Binding IsGraphViewSelected}">
+                        <!-- The top margin keeps a fitted graph below the view switch. Only the wrapper clips, so a panned
+                             graph still uses the full pane. -->
+                        <Panel IsVisible="{Binding IsGraphViewSelected}" ClipToBounds="True">
                             <controls:ExecutionGraphCanvas x:Name="ExecutionGraphCanvas"
-                                                           Margin="12,10,12,12"
+                                                           Margin="12,44,12,12"
+                                                           ClipToBounds="False"
                                                            DataContext="{Binding SelectedGraph}" />
                         </Panel>
                         <Panel IsVisible="{Binding !IsGraphViewSelected}">
                             <controls:ExecutionTaskTableView x:Name="TaskTable"
                                                              DataContext="{Binding SelectedTaskTableSource}" />
                         </Panel>
+                        <!-- One switch serves both views, so it stays in place when the view changes. The table leaves this
+                             corner of its heading row empty. -->
+                        <Border Classes="segmented"
+                                Margin="24,11,0,0"
+                                HorizontalAlignment="Left"
+                                VerticalAlignment="Top">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton Classes="segment"
+                                             Theme="{StaticResource {x:Type ToggleButton}}"
+                                             GroupName="TaskView"
+                                             IsChecked="{Binding !IsGraphViewSelected}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Path Data="M 1,2.5 H 11 M 1,6 H 11 M 1,9.5 H 11" />
+                                        <TextBlock Text="Table" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton Classes="segment"
+                                             Theme="{StaticResource {x:Type ToggleButton}}"
+                                             GroupName="TaskView"
+                                             IsChecked="{Binding IsGraphViewSelected}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Path Data="M 0.6,4.5 H 4 V 7.5 H 0.6 Z M 8,0.8 H 11.4 V 3.8 H 8 Z M 8,8.2 H 11.4 V 11.2 H 8 Z M 4,6 H 6 M 8,2.3 H 6 V 9.7 H 8" />
+                                        <TextBlock Text="Graph" />
+                                    </StackPanel>
+                                </RadioButton>
+                            </StackPanel>
+                        </Border>
                     </Panel>
                 </Border>
 

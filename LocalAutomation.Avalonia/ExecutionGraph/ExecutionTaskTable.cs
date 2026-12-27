@@ -37,11 +37,6 @@ public sealed class ExecutionTaskTable
     public IReadOnlyList<ExecutionTaskTableRow> Rows { get; }
 
     /// <summary>
-    /// Gets whether the table compares branches and therefore needs column headings.
-    /// </summary>
-    public bool HasColumns => Columns.Count > 0;
-
-    /// <summary>
     /// Builds the table for the current graph projection. Cells are the graph's own nodes, so the table and the graph
     /// share selection and live task state.
     /// </summary>

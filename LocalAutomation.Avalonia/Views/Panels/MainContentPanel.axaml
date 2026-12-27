@@ -74,19 +74,11 @@
                             Click="Execute_Click" />
                 </Grid>
 
-                <Panel>
-                    <TabStrip x:Name="SetupTabs" HorizontalAlignment="Left">
-                        <TabStripItem x:Name="OptionsTab" Content="Options" />
-                        <TabStripItem x:Name="PlanTab" Content="Plan" />
-                        <TabStripItem x:Name="CommandTab" Content="Command" IsVisible="{Binding CanCopyCommand}" />
-                    </TabStrip>
-                    <ToggleButton Classes="view-toggle"
-                                  HorizontalAlignment="Right"
-                                  VerticalAlignment="Top"
-                                  Content="Show graph"
-                                  IsVisible="{Binding #PlanTab.IsSelected}"
-                                  IsChecked="{Binding ExecutionWorkspace.IsGraphViewSelected}" />
-                </Panel>
+                <TabStrip x:Name="SetupTabs">
+                    <TabStripItem x:Name="OptionsTab" Content="Options" />
+                    <TabStripItem x:Name="PlanTab" Content="Plan" />
+                    <TabStripItem x:Name="CommandTab" Content="Command" IsVisible="{Binding CanCopyCommand}" />
+                </TabStrip>
             </StackPanel>
         </Border>
 
