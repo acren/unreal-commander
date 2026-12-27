@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using LocalAutomation.Core;
 using LocalAutomation.Extensions.Unreal.Operations.OperationOptionTypes;
@@ -55,6 +56,19 @@ public abstract class UnrealOperation : global::LocalAutomation.Runtime.Operatio
     {
         return GetTargetEngineInstall(operationParameters)
             ?? throw new InvalidOperationException("Operation requires a resolved Unreal engine install before execution.");
+    }
+
+    /// <summary>
+    /// Returns the engines that need one plan branch each, oldest version first. An empty selection means the engine of
+    /// the target.
+    /// </summary>
+    protected IReadOnlyList<Engine> GetBranchEngines(ValidatedOperationParameters operationParameters)
+    {
+        // The selection keeps the order in which the user picked the engines, which has no meaning in a plan.
+        IReadOnlyList<Engine> enabledEngines = operationParameters.GetOptions<EngineVersionOptions>().EnabledEngines;
+        return enabledEngines.Count > 0
+            ? enabledEngines.OrderBy(engine => engine.Version).ToList()
+            : new[] { GetRequiredTargetEngineInstall(operationParameters) };
     }
 
     /// <summary>

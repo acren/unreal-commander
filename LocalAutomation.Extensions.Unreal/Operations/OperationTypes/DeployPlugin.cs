@@ -1563,13 +1563,6 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         /// </summary>
         protected override void DescribeExecutionPlan(global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters, global::LocalAutomation.Runtime.ExecutionTaskBuilder root)
         {
-            Plugin plugin = GetRequiredTarget(operationParameters);
-            // An empty selection deploys for the plugin's own engine.
-            IReadOnlyList<Engine> enabledEngines = operationParameters.GetOptions<EngineVersionOptions>().EnabledEngines;
-            IReadOnlyList<Engine> targetEngines = enabledEngines.Count > 0
-                ? enabledEngines
-                : new[] { plugin.EngineInstance };
-
             /* Shared source preparation is an authored deploy step rather than an implicit callback on the root so it
                stays visible in the graph and remains the explicit predecessor of the per-engine branches. */
             root.Child("Prepare Shared Source", "Apply shared source-tree mutations once before engine-specific workspaces are created")
@@ -1578,7 +1571,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
 
             root.Children(global::LocalAutomation.Runtime.ExecutionChildMode.Parallel, engines =>
             {
-                foreach (Engine engine in targetEngines)
+                foreach (Engine engine in GetBranchEngines(operationParameters))
                 {
                     engines.AddChildOperation<DeployPluginForEngine>(
                         $"UE {engine.Version.MajorMinorString}",
