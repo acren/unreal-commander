@@ -27,7 +27,7 @@ public sealed class SessionPersistenceService
         ShellIdentity shellIdentity,
         TargetDiscoveryService targets)
     {
-        shellIdentity = shellIdentity ?? throw new ArgumentNullException(nameof(shellIdentity));
+        ArgumentNullException.ThrowIfNull(shellIdentity);
         _targets = targets ?? throw new ArgumentNullException(nameof(targets));
 
         // Keep each launcher's persisted shell state inside its own LocalAppData root so host-specific shells do not overwrite
@@ -86,45 +86,18 @@ public sealed class SessionPersistenceService
     {
         JsonFileStateStore<SessionSnapshot> store = new(
             filePath: _dataFilePath,
-            createDefaultState: static () => new SessionSnapshot(),
             createSerializer: CreateSnapshotSerializer);
 
         store.Save(snapshot);
     }
 
     /// <summary>
-    /// Creates a detached copy of the provided snapshot so background persistence can save it without reading mutable
-    /// UI-owned collections after the request is queued.
-    /// </summary>
-    public SessionSnapshot CloneSnapshot(SessionSnapshot snapshot)
-    {
-        if (snapshot == null)
-        {
-            throw new ArgumentNullException(nameof(snapshot));
-        }
-
-        return new SessionSnapshot
-        {
-            Version = snapshot.Version,
-            SelectedTargetKey = snapshot.SelectedTargetKey,
-            PendingTargetPath = snapshot.PendingTargetPath,
-            SelectedOperationIdsByTargetType = new System.Collections.Generic.Dictionary<string, string?>(snapshot.SelectedOperationIdsByTargetType, StringComparer.Ordinal),
-            Targets = snapshot.Targets.Select(target => new TargetSessionSnapshot
-            {
-                Key = target.Key,
-                TargetTypeId = target.TargetTypeId,
-                Path = target.Path
-            }).ToList()
-        };
-    }
-
-    /// <summary>
-    /// Creates or updates a persisted target snapshot from the provided runtime target.
+    /// Creates a persisted target snapshot from the provided runtime target.
     /// </summary>
     public TargetSessionSnapshot CreateTargetSnapshot(IOperationTarget target)
     {
         TargetTypeId targetTypeId = _targets.GetTargetTypeId(target) ?? throw new InvalidOperationException($"No target descriptor matched '{target.GetType().Name}'.");
-        string targetPath = _targets.GetTargetPath(target);
+        string targetPath = target.TargetPath;
         return new TargetSessionSnapshot
         {
             Key = TargetKeyUtility.BuildTargetKey(targetTypeId, targetPath).Value,
@@ -139,18 +112,10 @@ public sealed class SessionPersistenceService
     public bool TryRestoreTarget(TargetSessionSnapshot snapshot, out IOperationTarget? target)
     {
         target = null;
-        if (!_targets.TryCreateTarget(snapshot.Path, out IOperationTarget? createdTarget) || createdTarget == null)
-        {
-            return false;
-        }
 
-        if (!_targets.IsTarget(createdTarget) || !_targets.IsValidTarget(createdTarget))
-        {
-            return false;
-        }
-
-        TargetTypeId? restoredTypeId = _targets.GetTargetTypeId(createdTarget);
-        if (restoredTypeId == null || restoredTypeId.Value != snapshot.TypedTargetTypeId)
+        // An unregistered target has no type identifier, so it never matches the persisted type.
+        if (!_targets.TryCreateTarget(snapshot.Path, out IOperationTarget? createdTarget) || createdTarget == null ||
+            _targets.GetTargetTypeId(createdTarget) != snapshot.TypedTargetTypeId || !createdTarget.IsValid)
         {
             return false;
         }

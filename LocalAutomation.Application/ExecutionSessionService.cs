@@ -44,12 +44,10 @@ public sealed class ExecutionSessionService
     /// </summary>
     public LocalAutomation.Runtime.ExecutionSession StartExecution(Operation operation, OperationParameters parameters, Action<LocalAutomation.Runtime.ExecutionSession>? onSessionCreated = null)
     {
-        if (operation == null)
-        {
-            throw new ArgumentNullException(nameof(operation));
-        }
+        ArgumentNullException.ThrowIfNull(operation);
 
-        Serilog.ILogger sharedProcessOutputLogger = GetSharedProcessOutputLogger();
+        // The shell or app-facing test bootstrap creates the shared process-output logger before any execution starts.
+        Serilog.ILogger sharedProcessOutputLogger = ProcessLoggingBootstrap.GetSharedProcessOutputLogger();
         BufferedLogStream logStream = new();
         LocalAutomation.Runtime.ExecutionPlan plan = ExecutionPlanFactory.BuildPlan(operation, parameters)
             ?? throw new InvalidOperationException($"Operation '{operation.OperationName}' did not produce an execution plan.");
@@ -105,14 +103,6 @@ public sealed class ExecutionSessionService
     {
         LocalAutomation.Runtime.ExecutionSession? session = _sessions.FirstOrDefault(item => item.Id == sessionId);
         return session != null ? session.CancelAsync() : Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// Gets the shared process-output logger created earlier by shell or app-facing test bootstrap.
-    /// </summary>
-    private static Serilog.ILogger GetSharedProcessOutputLogger()
-    {
-        return ProcessLoggingBootstrap.GetSharedProcessOutputLogger();
     }
 
     /// <summary>

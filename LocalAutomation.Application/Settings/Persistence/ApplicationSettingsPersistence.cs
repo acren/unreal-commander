@@ -10,8 +10,10 @@ namespace LocalAutomation.Application;
 /// </summary>
 internal sealed class ApplicationSettingsPersistence
 {
-    // Descriptor lists are cached by settings owner type because application settings metadata is stable at runtime.
-    private readonly Dictionary<Type, IReadOnlyList<PersistedSettingDescriptor>> _descriptorCache = new();
+    // Descriptors are created once from the declared or implicit application owner segment because their metadata is stable at runtime.
+    private readonly IReadOnlyList<PersistedSettingDescriptor> _descriptors = PersistedSettingDescriptor.CreateForOwner(
+        typeof(ApplicationSettings),
+        PersistedSettingDescriptor.ResolveOwnerSegment(typeof(ApplicationSettings)));
     // The engine reads supplied layers and captures sparse writes for supplied descriptors.
     private readonly LayeredSettingsPersistenceEngine _engine;
     // Layer definitions are materialized by application policy before the generic engine reads or writes settings files.
@@ -31,34 +33,24 @@ internal sealed class ApplicationSettingsPersistence
     /// <summary>
     /// Applies context-free persisted values to a live application settings owner.
     /// </summary>
-    public void Apply(object settingsOwner)
+    public void Apply(ApplicationSettings settingsOwner)
     {
-        if (settingsOwner == null)
-        {
-            throw new ArgumentNullException(nameof(settingsOwner));
-        }
+        ArgumentNullException.ThrowIfNull(settingsOwner);
 
-        IReadOnlyList<PersistedSettingDescriptor> descriptors = GetApplicationSettingsDescriptors(settingsOwner.GetType());
-        _engine.AddMissingValueTokens(settingsOwner, descriptors, _ownerDefaultValues);
-        IReadOnlyList<LayeredSettingsPersistenceEngine.LayerDefinition> layers = _layerDefinitions.CreateApplicationLayers();
-        IReadOnlyDictionary<string, JToken> resolvedValues = _engine.ResolveEffectiveValues(layers);
-        _engine.ApplyValues(settingsOwner, descriptors, resolvedValues);
+        _engine.AddMissingValueTokens(settingsOwner, _descriptors, _ownerDefaultValues);
+        IReadOnlyDictionary<string, JToken> resolvedValues = _engine.ResolveEffectiveValues(_layerDefinitions.CreateApplicationLayers());
+        _engine.ApplyValues(settingsOwner, _descriptors, resolvedValues);
     }
 
     /// <summary>
     /// Captures application settings into a detached sparse write batch using the host-default baseline.
     /// </summary>
-    public PersistedSettingsWriteBatch Capture(object settingsOwner)
+    public PersistedSettingsWriteBatch Capture(ApplicationSettings settingsOwner)
     {
-        if (settingsOwner == null)
-        {
-            throw new ArgumentNullException(nameof(settingsOwner));
-        }
+        ArgumentNullException.ThrowIfNull(settingsOwner);
 
         PersistedSettingsWriteBatch batch = new();
-        IReadOnlyList<PersistedSettingDescriptor> descriptors = GetApplicationSettingsDescriptors(settingsOwner.GetType());
-        IReadOnlyList<LayeredSettingsPersistenceEngine.LayerDefinition> layers = _layerDefinitions.CreateApplicationLayers();
-        _engine.CaptureValues(batch, settingsOwner, descriptors, _ownerDefaultValues, layers);
+        _engine.CaptureValues(batch, settingsOwner, _descriptors, _ownerDefaultValues, _layerDefinitions.CreateApplicationLayers());
         return batch;
     }
 
@@ -68,22 +60,6 @@ internal sealed class ApplicationSettingsPersistence
     internal IEnumerable<(string OwnerLabel, IReadOnlyList<PersistedSettingDescriptor> Descriptors)> GetGeneratedKeyDescriptors()
     {
         Type settingsType = typeof(ApplicationSettings);
-        yield return (settingsType.FullName ?? settingsType.Name, GetApplicationSettingsDescriptors(settingsType));
-    }
-
-    /// <summary>
-    /// Returns descriptors for one application settings owner using its declared or implicit application owner segment.
-    /// </summary>
-    private IReadOnlyList<PersistedSettingDescriptor> GetApplicationSettingsDescriptors(Type settingsType)
-    {
-        if (_descriptorCache.TryGetValue(settingsType, out IReadOnlyList<PersistedSettingDescriptor>? cachedDescriptors))
-        {
-            return cachedDescriptors;
-        }
-
-        string ownerPrefix = PersistedSettingDescriptor.ResolveOwnerSegment(settingsType);
-        IReadOnlyList<PersistedSettingDescriptor> descriptors = PersistedSettingDescriptor.CreateForOwner(settingsType, ownerPrefix);
-        _descriptorCache[settingsType] = descriptors;
-        return descriptors;
+        yield return (settingsType.FullName ?? settingsType.Name, _descriptors);
     }
 }

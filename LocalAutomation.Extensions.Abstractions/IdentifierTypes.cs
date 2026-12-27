@@ -73,14 +73,6 @@ public readonly record struct TargetTypeId
     public override string ToString() => Value;
 
     /// <summary>
-    /// Creates a typed identifier when the provided value is non-empty; otherwise returns <c>null</c>.
-    /// </summary>
-    public static TargetTypeId? FromNullable(string? value)
-    {
-        return string.IsNullOrWhiteSpace(value) ? null : new TargetTypeId(value);
-    }
-
-    /// <summary>
     /// Implicitly converts the typed id back to its serialized string value.
     /// </summary>
     public static implicit operator string(TargetTypeId value) => value.Value;
@@ -113,14 +105,6 @@ public readonly record struct ContextActionId
     /// Returns the serialized identifier value.
     /// </summary>
     public override string ToString() => Value;
-
-    /// <summary>
-    /// Creates a typed identifier when the provided value is non-empty; otherwise returns <c>null</c>.
-    /// </summary>
-    public static ContextActionId? FromNullable(string? value)
-    {
-        return string.IsNullOrWhiteSpace(value) ? null : new ContextActionId(value);
-    }
 
     /// <summary>
     /// Implicitly converts the typed id back to its serialized string value.

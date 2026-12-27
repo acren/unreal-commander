@@ -69,7 +69,11 @@ public static class ProcessLoggingBootstrap
                     launchLogFilePath,
                     fileSizeLimitBytes,
                     retainedFileCountLimit);
-                CreateProcessLogger(sharedProcessOutputLogger);
+                Log.CloseAndFlush();
+
+                // One process-wide MEL bridge forwards to the shared process-output logger, which Shutdown disposes.
+                Log.Logger = sharedProcessOutputLogger;
+                _loggerFactory = LoggerFactory.Create(builder => builder.AddSerilog(Log.Logger, dispose: false));
                 _sharedProcessOutputLogger = sharedProcessOutputLogger;
             }
 
@@ -122,19 +126,5 @@ public static class ProcessLoggingBootstrap
                     retainedFileCountLimit: retainedFileCountLimit,
                     shared: true))
             .CreateLogger();
-    }
-
-    /// <summary>
-    /// Creates the single process-wide MEL bridge over the shared process-output logger.
-    /// </summary>
-    private static void CreateProcessLogger(Serilog.ILogger sharedProcessOutputLogger)
-    {
-        ArgumentNullException.ThrowIfNull(sharedProcessOutputLogger);
-
-        _loggerFactory?.Dispose();
-        Log.CloseAndFlush();
-
-        Log.Logger = sharedProcessOutputLogger;
-        _loggerFactory = LoggerFactory.Create(builder => builder.AddSerilog(Log.Logger, dispose: false));
     }
 }

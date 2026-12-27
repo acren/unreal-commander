@@ -51,10 +51,7 @@ public sealed class PersistedSettingDescriptor
     /// </summary>
     internal static IReadOnlyList<PersistedSettingDescriptor> CreateForOwner(Type ownerType, string ownerPrefix)
     {
-        if (ownerType == null)
-        {
-            throw new ArgumentNullException(nameof(ownerType));
-        }
+        ArgumentNullException.ThrowIfNull(ownerType);
 
         if (string.IsNullOrWhiteSpace(ownerPrefix))
         {
@@ -81,10 +78,7 @@ public sealed class PersistedSettingDescriptor
     /// </summary>
     internal static string ResolveOwnerSegment(Type ownerType)
     {
-        if (ownerType == null)
-        {
-            throw new ArgumentNullException(nameof(ownerType));
-        }
+        ArgumentNullException.ThrowIfNull(ownerType);
 
         PersistedSettingsAttribute? attribute = ownerType.GetCustomAttribute<PersistedSettingsAttribute>();
         return !string.IsNullOrWhiteSpace(attribute?.KeyPrefix)
@@ -100,11 +94,6 @@ public sealed class PersistedSettingDescriptor
         if (string.IsNullOrWhiteSpace(value))
         {
             return string.Empty;
-        }
-
-        if (value.Length == 1)
-        {
-            return value.ToLowerInvariant();
         }
 
         return char.ToLowerInvariant(value[0]) + value.Substring(1);

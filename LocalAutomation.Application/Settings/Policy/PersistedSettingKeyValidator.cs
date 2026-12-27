@@ -13,10 +13,7 @@ internal static class PersistedSettingKeyValidator
     /// </summary>
     public static void Validate(IEnumerable<(string OwnerLabel, IReadOnlyList<PersistedSettingDescriptor> Descriptors)> descriptorSets)
     {
-        if (descriptorSets == null)
-        {
-            throw new ArgumentNullException(nameof(descriptorSets));
-        }
+        ArgumentNullException.ThrowIfNull(descriptorSets);
 
         Dictionary<string, string> seenKeys = new(StringComparer.Ordinal);
         foreach ((string ownerLabel, IReadOnlyList<PersistedSettingDescriptor> descriptors) in descriptorSets)

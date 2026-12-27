@@ -12,6 +12,7 @@ namespace LocalAutomation.Application;
 public sealed class OptionEditorService
 {
     private readonly ExtensionCatalog _catalog;
+    // Reference equality ties each editor binding to the exact live option-set instance held by the parameter session.
     private readonly Dictionary<object, EditorBinding> _bindings = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
@@ -27,10 +28,7 @@ public sealed class OptionEditorService
     /// </summary>
     public object GetEditorTarget(object optionSet)
     {
-        if (optionSet == null)
-        {
-            throw new ArgumentNullException(nameof(optionSet));
-        }
+        ArgumentNullException.ThrowIfNull(optionSet);
 
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("GetEditorTarget")
             .SetTag("option_set.type", optionSet.GetType().Name);
@@ -66,53 +64,7 @@ public sealed class OptionEditorService
     /// Stores the adapter/editor-target pair for one live option-set instance so adapter-backed editors can be reused
     /// and refreshed instead of recreated with every UI rebuild.
     /// </summary>
-    private sealed class EditorBinding
-    {
-        /// <summary>
-        /// Creates one stored editor binding for a live option-set instance.
-        /// </summary>
-        public EditorBinding(IOptionEditorAdapter adapter, object editorTarget)
-        {
-            Adapter = adapter;
-            EditorTarget = editorTarget;
-        }
-
-        /// <summary>
-        /// Gets the adapter that created the editor target.
-        /// </summary>
-        public IOptionEditorAdapter Adapter { get; }
-
-        /// <summary>
-        /// Gets the cached editor target bound into the property grid.
-        /// </summary>
-        public object EditorTarget { get; }
-    }
-
-    /// <summary>
-    /// Uses reference equality for runtime option-set objects so editor bindings remain tied to the exact live
-    /// instances held by the parameter session.
-    /// </summary>
-    private sealed class ReferenceEqualityComparer : IEqualityComparer<object>
-    {
-        /// <summary>
-        /// Gets the shared comparer instance.
-        /// </summary>
-        public static ReferenceEqualityComparer Instance { get; } = new();
-
-        /// <summary>
-        /// Returns whether the two objects are the same runtime instance.
-        /// </summary>
-        public new bool Equals(object? x, object? y)
-        {
-            return ReferenceEquals(x, y);
-        }
-
-        /// <summary>
-        /// Returns an identity-based hash code for the provided runtime object.
-        /// </summary>
-        public int GetHashCode(object obj)
-        {
-            return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
-        }
-    }
+    /// <param name="Adapter">The adapter that created the editor target.</param>
+    /// <param name="EditorTarget">The cached editor target bound into the property grid.</param>
+    private sealed record EditorBinding(IOptionEditorAdapter Adapter, object EditorTarget);
 }

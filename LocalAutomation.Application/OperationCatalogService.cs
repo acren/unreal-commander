@@ -33,72 +33,13 @@ public sealed class OperationCatalogService
     }
 
     /// <summary>
-    /// Returns the descriptor with the provided stable identifier when one exists.
-    /// </summary>
-    public OperationDescriptor? GetOperation(OperationId operationId)
-    {
-        return GetAllOperations().FirstOrDefault(descriptor => descriptor.Id == operationId);
-    }
-
-    /// <summary>
-    /// Returns the descriptor with the provided serialized identifier when one exists.
-    /// </summary>
-    public OperationDescriptor? GetOperation(string operationId)
-    {
-        OperationId? typedOperationId = OperationId.FromNullable(operationId);
-        return typedOperationId == null ? null : GetOperation(typedOperationId.Value);
-    }
-
-    /// <summary>
-    /// Returns the descriptor for the provided runtime operation type when one exists.
-    /// </summary>
-    public OperationDescriptor? GetOperation(Type operationType)
-    {
-        return GetAllOperations().FirstOrDefault(descriptor => descriptor.OperationType == operationType);
-    }
-
-    /// <summary>
-    /// Returns all registered runtime operation types in their configured sort order.
-    /// </summary>
-    public IReadOnlyList<Type> GetAllOperationTypes()
-    {
-        return GetAllOperations().Select(descriptor => descriptor.OperationType).ToList();
-    }
-
-    /// <summary>
     /// Returns the operations compatible with the provided target instance.
     /// </summary>
     public IReadOnlyList<OperationDescriptor> GetAvailableOperations(object? target)
     {
-        if (target == null)
-        {
-            return Array.Empty<OperationDescriptor>();
-        }
-
-        return GetAllOperations().Where(descriptor => SupportsTarget(descriptor, target)).ToList();
-    }
-
-    /// <summary>
-    /// Returns the runtime operation types compatible with the provided target instance.
-    /// </summary>
-    public IReadOnlyList<Type> GetAvailableOperationTypes(object? target)
-    {
-        return GetAvailableOperations(target).Select(descriptor => descriptor.OperationType).ToList();
-    }
-
-    /// <summary>
-    /// Determines whether the descriptor supports the provided runtime target instance.
-    /// </summary>
-    private static bool SupportsTarget(OperationDescriptor descriptor, object target)
-    {
-        foreach (Type targetType in descriptor.SupportedTargetTypes)
-        {
-            if (targetType.IsInstanceOfType(target))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        // A null target is an instance of no type, so it has no available operations.
+        return GetAllOperations()
+            .Where(descriptor => descriptor.SupportedTargetTypes.Any(targetType => targetType.IsInstanceOfType(target)))
+            .ToList();
     }
 }

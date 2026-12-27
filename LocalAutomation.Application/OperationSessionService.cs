@@ -16,27 +16,13 @@ public sealed class OperationSessionService
 {
     // Option settings persistence is owned by the operation-session system because option values belong to operation sessions.
     private readonly OptionSettingsPersistence _optionSettings;
-    // The operation catalog supplies selection and execution metadata for operation-session behavior.
-    private readonly OperationCatalogService _catalog;
 
     /// <summary>
-    /// Creates an operation session service from the shared catalog and persistence plumbing it owns internally.
+    /// Creates an operation session service from the internal option settings persistence.
     /// </summary>
-    internal OperationSessionService(
-        OperationCatalogService catalog,
-        LayeredSettingsPersistenceEngine engine,
-        SettingsLayerDefinitionProvider layerDefinitions,
-        ExtensionCatalog extensionCatalog,
-        TargetDiscoveryService targets,
-        PersistedSettingsBatchSaver batchSaver)
+    internal OperationSessionService(OptionSettingsPersistence optionSettings)
     {
-        _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
-        _optionSettings = new OptionSettingsPersistence(
-            engine ?? throw new ArgumentNullException(nameof(engine)),
-            layerDefinitions ?? throw new ArgumentNullException(nameof(layerDefinitions)),
-            extensionCatalog ?? throw new ArgumentNullException(nameof(extensionCatalog)),
-            targets ?? throw new ArgumentNullException(nameof(targets)),
-            batchSaver ?? throw new ArgumentNullException(nameof(batchSaver)));
+        _optionSettings = optionSettings ?? throw new ArgumentNullException(nameof(optionSettings));
     }
 
     /// <summary>
@@ -56,14 +42,6 @@ public sealed class OperationSessionService
     }
 
     /// <summary>
-    /// Captures and immediately saves target-scoped option-set values for callers that do not need deferred writes.
-    /// </summary>
-    public void SaveOptionValues(IEnumerable<object> optionSets, IOperationTarget? target)
-    {
-        _optionSettings.SaveOptionValues(optionSets, target);
-    }
-
-    /// <summary>
     /// Returns option descriptor sets for startup key validation.
     /// </summary>
     internal IEnumerable<(string OwnerLabel, IReadOnlyList<PersistedSettingDescriptor> Descriptors)> GetGeneratedKeyDescriptors()
@@ -77,30 +55,6 @@ public sealed class OperationSessionService
     public OperationParameterSession CreateParameterSession()
     {
         return new OperationParameterSession(new OperationParameters());
-    }
-
-    /// <summary>
-    /// Ensures the selected operation type remains compatible with the current target selection.
-    /// </summary>
-    public Type? CoerceSelectedOperationType(object? target, Type? selectedOperationType)
-    {
-        if (target == null)
-        {
-            return null;
-        }
-
-        IReadOnlyList<Type> availableOperationTypes = _catalog.GetAvailableOperationTypes(target);
-        if (availableOperationTypes.Count == 0)
-        {
-            return null;
-        }
-
-        if (selectedOperationType != null && availableOperationTypes.Contains(selectedOperationType))
-        {
-            return selectedOperationType;
-        }
-
-        return availableOperationTypes[0];
     }
 
     /// <summary>
@@ -120,10 +74,7 @@ public sealed class OperationSessionService
         OperationId? currentSelectedOperationId,
         OperationId? rememberedOperationId)
     {
-        if (availableOperations == null)
-        {
-            throw new ArgumentNullException(nameof(availableOperations));
-        }
+        ArgumentNullException.ThrowIfNull(availableOperations);
 
         if (currentSelectedOperationId != null && availableOperations.Any(descriptor => descriptor.Id == currentSelectedOperationId.Value))
         {
@@ -236,12 +187,9 @@ public sealed class OperationSessionService
             .SetTag("operation.name", operation?.OperationName ?? string.Empty)
             .SetTag("target.type", parameters.Target?.GetType().Name ?? string.Empty);
 
-        LocalAutomation.Runtime.ExecutionPlan? plan;
-        if (operation == null)
-        {
-            plan = null;
-        }
-        else
+        // The plan stays null when no operation is selected or the plan build fails.
+        LocalAutomation.Runtime.ExecutionPlan? plan = null;
+        if (operation != null)
         {
             try
             {
@@ -250,7 +198,6 @@ public sealed class OperationSessionService
             catch (Exception ex)
             {
                 LogOperationSessionFailure(operation.GetType(), "build execution plan", ex);
-                plan = null;
             }
         }
 

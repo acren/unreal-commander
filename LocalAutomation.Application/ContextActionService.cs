@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using LocalAutomation.Extensions.Abstractions;
 
 namespace LocalAutomation.Application;
@@ -29,15 +30,6 @@ public sealed class ContextActionService
             return Array.Empty<ContextActionDescriptor>();
         }
 
-        List<ContextActionDescriptor> actions = new();
-        foreach (ContextActionDescriptor descriptor in _catalog.ContextActions)
-        {
-            if (descriptor.AppliesTo(target))
-            {
-                actions.Add(descriptor);
-            }
-        }
-
-        return actions;
+        return _catalog.ContextActions.Where(descriptor => descriptor.AppliesTo(target)).ToList();
     }
 }

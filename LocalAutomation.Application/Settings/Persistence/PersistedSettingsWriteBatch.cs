@@ -66,10 +66,7 @@ public sealed class PersistedSettingsWriteBatch
     public void WriteValue(string filePath, string key, JToken value)
     {
         ValidateFilePathAndKey(filePath, key);
-        if (value == null)
-        {
-            throw new ArgumentNullException(nameof(value));
-        }
+        ArgumentNullException.ThrowIfNull(value);
 
         if (_fileRemovals.TryGetValue(filePath, out HashSet<string>? fileKeys))
         {
@@ -94,10 +91,7 @@ public sealed class PersistedSettingsWriteBatch
     /// </summary>
     public PersistedSettingsWriteBatch Merge(PersistedSettingsWriteBatch laterWrites)
     {
-        if (laterWrites == null)
-        {
-            throw new ArgumentNullException(nameof(laterWrites));
-        }
+        ArgumentNullException.ThrowIfNull(laterWrites);
 
         PersistedSettingsWriteBatch merged = new();
         merged.Apply(this);

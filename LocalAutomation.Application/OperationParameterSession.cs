@@ -35,15 +35,8 @@ public sealed class OperationParameterSession : INotifyPropertyChanged
 
     /// <summary>
     /// Replaces the wrapped runtime parameter object while preserving the outer session instance observed by the UI.
-    /// </summary>
-    public void Replace(OperationParameters parameters)
-    {
-        Replace(parameters, parameters?.Target);
-    }
-
-    /// <summary>
-    /// Replaces the wrapped runtime parameter object while explicitly applying the active target so callers can keep
-    /// target selection stable across operation-specific parameter recreation.
+    /// Applies the active target explicitly so callers can keep target selection stable across operation-specific
+    /// parameter recreation.
     /// </summary>
     public void Replace(OperationParameters parameters, IOperationTarget? target)
     {
@@ -51,10 +44,7 @@ public sealed class OperationParameterSession : INotifyPropertyChanged
             .SetTag("incoming_option_set.count", parameters?.OptionsInstances.Count ?? 0)
             .SetTag("target.type", target?.GetType().Name ?? string.Empty);
 
-        if (parameters == null)
-        {
-            throw new ArgumentNullException(nameof(parameters));
-        }
+        ArgumentNullException.ThrowIfNull(parameters);
 
         parameters.Target = target;
 
@@ -110,14 +100,6 @@ public sealed class OperationParameterSession : INotifyPropertyChanged
     public void ResetOptionSets()
     {
         _parameters.ResetOptions();
-    }
-
-    /// <summary>
-    /// Returns the display name for the provided option-set instance.
-    /// </summary>
-    public string GetOptionSetName(OperationOptions optionSet)
-    {
-        return optionSet.Name;
     }
 
     /// <summary>

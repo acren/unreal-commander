@@ -10,40 +10,31 @@ using Newtonsoft.Json.Linq;
 namespace LocalAutomation.Application;
 
 /// <summary>
-/// Applies, captures, and saves target-scoped option-set owners through the shared persistence primitives.
+/// Applies and captures target-scoped option-set owners through the shared persistence primitives.
 /// </summary>
 internal sealed class OptionSettingsPersistence
 {
-    // Descriptor lists are cached by owner type and generated owner prefix because reflected metadata is stable at runtime.
-    private readonly Dictionary<(Type OwnerType, string Prefix), IReadOnlyList<PersistedSettingDescriptor>> _descriptorCache = new();
-    // Option owner prefixes are derived from extension ownership and the option-set owner segment.
-    private readonly Dictionary<Type, string> _optionOwnerPrefixCache = new();
+    // Descriptor lists are cached by owner type because reflected metadata and generated owner prefixes are stable at runtime.
+    private readonly Dictionary<Type, IReadOnlyList<PersistedSettingDescriptor>> _descriptorCache = new();
     // The catalog supplies operation descriptors and extension ownership for option-generated key prefixes.
     private readonly ExtensionCatalog _catalog;
     // The engine reads supplied layers and captures sparse writes for supplied descriptors.
     private readonly LayeredSettingsPersistenceEngine _engine;
     // Layer definitions are materialized outside the engine so target file policy stays in application code.
     private readonly SettingsLayerDefinitionProvider _layerDefinitions;
-    // Target discovery resolves runtime targets into registered ids and stable paths for target-scoped operations.
-    private readonly TargetDiscoveryService _targets;
-    // Detached batches are saved through the shared batch saver so callers can debounce writes safely.
-    private readonly PersistedSettingsBatchSaver _batchSaver;
 
     /// <summary>
-    /// Creates the option interaction boundary for the shared application persistence engine.
+    /// Creates the option interaction boundary for the shared application persistence engine. The service container
+    /// needs this constructor to be public.
     /// </summary>
-    internal OptionSettingsPersistence(
+    public OptionSettingsPersistence(
         LayeredSettingsPersistenceEngine engine,
         SettingsLayerDefinitionProvider layerDefinitions,
-        ExtensionCatalog catalog,
-        TargetDiscoveryService targets,
-        PersistedSettingsBatchSaver batchSaver)
+        ExtensionCatalog catalog)
     {
         _engine = engine ?? throw new ArgumentNullException(nameof(engine));
         _layerDefinitions = layerDefinitions ?? throw new ArgumentNullException(nameof(layerDefinitions));
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
-        _targets = targets ?? throw new ArgumentNullException(nameof(targets));
-        _batchSaver = batchSaver ?? throw new ArgumentNullException(nameof(batchSaver));
     }
 
     /// <summary>
@@ -51,7 +42,7 @@ internal sealed class OptionSettingsPersistence
     /// </summary>
     public void ApplyOptionValues(IEnumerable<object> optionSets, IOperationTarget? target)
     {
-        if (!TryCreateTargetLayers(target, out TargetTypeId targetTypeId, out IReadOnlyList<LayeredSettingsPersistenceEngine.LayerDefinition> layers))
+        if (!_layerDefinitions.TryCreateTargetLayers(target, out TargetTypeId targetTypeId, out IReadOnlyList<LayeredSettingsPersistenceEngine.LayerDefinition> layers))
         {
             return;
         }
@@ -80,15 +71,12 @@ internal sealed class OptionSettingsPersistence
     public PersistedSettingsWriteBatch CaptureOptionValues(IEnumerable<object> optionSets, IOperationTarget? target)
     {
         PersistedSettingsWriteBatch batch = new();
-        if (!TryCreateTargetLayers(target, out TargetTypeId targetTypeId, out IReadOnlyList<LayeredSettingsPersistenceEngine.LayerDefinition> layers))
+        if (!_layerDefinitions.TryCreateTargetLayers(target, out _, out IReadOnlyList<LayeredSettingsPersistenceEngine.LayerDefinition> layers))
         {
             return batch;
         }
 
-        if (optionSets == null)
-        {
-            throw new ArgumentNullException(nameof(optionSets));
-        }
+        ArgumentNullException.ThrowIfNull(optionSets);
 
         foreach (object optionSet in optionSets)
         {
@@ -99,19 +87,6 @@ internal sealed class OptionSettingsPersistence
         }
 
         return batch;
-    }
-
-    /// <summary>
-    /// Captures and immediately saves target-scoped option-set values for callers that do not need deferred writes.
-    /// </summary>
-    public void SaveOptionValues(IEnumerable<object> optionSets, IOperationTarget? target)
-    {
-        if (target == null)
-        {
-            return;
-        }
-
-        _batchSaver.Save(CaptureOptionValues(optionSets, target));
     }
 
     /// <summary>
@@ -133,14 +108,12 @@ internal sealed class OptionSettingsPersistence
     /// </summary>
     private IReadOnlyList<PersistedSettingDescriptor> GetOptionSetDescriptors(Type optionSetType)
     {
-        string ownerPrefix = GetOptionSetOwnerPrefix(optionSetType);
-        if (_descriptorCache.TryGetValue((optionSetType, ownerPrefix), out IReadOnlyList<PersistedSettingDescriptor>? cachedDescriptors))
+        if (!_descriptorCache.TryGetValue(optionSetType, out IReadOnlyList<PersistedSettingDescriptor>? descriptors))
         {
-            return cachedDescriptors;
+            descriptors = PersistedSettingDescriptor.CreateForOwner(optionSetType, GetOptionSetOwnerPrefix(optionSetType));
+            _descriptorCache[optionSetType] = descriptors;
         }
 
-        IReadOnlyList<PersistedSettingDescriptor> descriptors = PersistedSettingDescriptor.CreateForOwner(optionSetType, ownerPrefix);
-        _descriptorCache[(optionSetType, ownerPrefix)] = descriptors;
         return descriptors;
     }
 
@@ -154,31 +127,17 @@ internal sealed class OptionSettingsPersistence
     }
 
     /// <summary>
-    /// Produces the stable generated-key owner prefix for an option-set type.
+    /// Produces the stable generated-key owner prefix for an option-set type from extension ownership and the option-set
+    /// owner segment.
     /// </summary>
     private string GetOptionSetOwnerPrefix(Type optionSetType)
     {
-        if (_optionOwnerPrefixCache.TryGetValue(optionSetType, out string? cachedPrefix))
-        {
-            return cachedPrefix;
-        }
-
-        string extensionId = ResolveOwningModuleId(optionSetType);
+        // The catalog knows the owning extension only when it recorded one during module registration.
+        string? extensionId = _catalog.GetOwningModuleId(optionSetType.Assembly);
         string ownerSegment = PersistedSettingDescriptor.ResolveOwnerSegment(optionSetType);
-        string prefix = string.IsNullOrWhiteSpace(extensionId)
+        return string.IsNullOrWhiteSpace(extensionId)
             ? ownerSegment
             : extensionId + "." + ownerSegment;
-        _optionOwnerPrefixCache[optionSetType] = prefix;
-        return prefix;
-    }
-
-    /// <summary>
-    /// Resolves the extension id that owns an option-set type when the catalog recorded one during module registration.
-    /// </summary>
-    private string ResolveOwningModuleId(Type ownerType)
-    {
-        string? ownedModuleId = _catalog.GetOwningModuleId(ownerType.Assembly);
-        return string.IsNullOrWhiteSpace(ownedModuleId) ? string.Empty : ownedModuleId;
     }
 
     /// <summary>
@@ -199,37 +158,7 @@ internal sealed class OptionSettingsPersistence
 
         // Command-owned option sets participate in startup key validation even though runtime has no command dependency.
         assemblies.Add(typeof(LocalAutomation.Commands.AdditionalArgumentsOptions).Assembly);
-        assemblies.Add(typeof(TargetSettings).Assembly);
+        assemblies.Add(typeof(ApplicationSettings).Assembly);
         return assemblies;
-    }
-
-    /// <summary>
-    /// Materializes target-scoped layers for a registered target while allowing null or unregistered targets to no-op.
-    /// </summary>
-    private bool TryCreateTargetLayers(
-        IOperationTarget? target,
-        out TargetTypeId targetTypeId,
-        out IReadOnlyList<LayeredSettingsPersistenceEngine.LayerDefinition> layers)
-    {
-        if (target == null)
-        {
-            targetTypeId = default;
-            layers = Array.Empty<LayeredSettingsPersistenceEngine.LayerDefinition>();
-            return false;
-        }
-
-        TargetTypeId? resolvedTargetTypeId = _targets.GetTargetTypeId(target);
-        if (resolvedTargetTypeId == null)
-        {
-            targetTypeId = default;
-            layers = Array.Empty<LayeredSettingsPersistenceEngine.LayerDefinition>();
-            return false;
-        }
-
-        string targetPath = _targets.GetTargetPath(target);
-        TargetKey targetKey = TargetKeyUtility.BuildTargetKey(resolvedTargetTypeId.Value, targetPath);
-        targetTypeId = resolvedTargetTypeId.Value;
-        layers = _layerDefinitions.CreateTargetLayers(targetPath, targetKey);
-        return true;
     }
 }

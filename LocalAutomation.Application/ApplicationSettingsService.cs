@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using LocalAutomation.Runtime;
 
@@ -21,16 +20,6 @@ public sealed class ApplicationSettingsService
         string? defaultOutputRootPath = null,
         string? defaultTempRootPath = null)
     {
-        if (engine == null)
-        {
-            throw new ArgumentNullException(nameof(engine));
-        }
-
-        if (layerDefinitions == null)
-        {
-            throw new ArgumentNullException(nameof(layerDefinitions));
-        }
-
         Settings = new ApplicationSettings(defaultOutputRootPath, defaultTempRootPath);
         _persistence = new ApplicationSettingsPersistence(engine, layerDefinitions);
         _persistence.Apply(Settings);

@@ -16,31 +16,18 @@ public static class TargetDescriptorRegistration
     /// </summary>
     public static void RegisterTargetsFromAssembly(IExtensionRegistry registry, IExtensionModule module, Assembly assembly)
     {
-        if (registry == null)
-        {
-            throw new ArgumentNullException(nameof(registry));
-        }
-
-        if (module == null)
-        {
-            throw new ArgumentNullException(nameof(module));
-        }
-
-        if (assembly == null)
-        {
-            throw new ArgumentNullException(nameof(assembly));
-        }
+        ArgumentNullException.ThrowIfNull(registry);
+        ArgumentNullException.ThrowIfNull(module);
+        ArgumentNullException.ThrowIfNull(assembly);
 
         /* Explicit attributes are the opt-in boundary for user-visible targets, so supporting runtime helper types can
            live beside real targets in the same assembly without being registered accidentally. */
         foreach (Type targetType in assembly.GetTypes().Where(IsDiscoverableTargetType).OrderBy(type => type.Name, StringComparer.Ordinal))
         {
-            TargetAttribute metadata = targetType.GetCustomAttributes(typeof(TargetAttribute), inherit: false)
-                .Cast<TargetAttribute>()
-                .Single();
+            string? displayName = targetType.GetCustomAttribute<TargetAttribute>(inherit: false)!.DisplayName;
             registry.RegisterTarget(new TargetDescriptor(
                 id: BuildTargetId(module, targetType),
-                displayName: string.IsNullOrWhiteSpace(metadata.DisplayName) ? targetType.Name : metadata.DisplayName,
+                displayName: string.IsNullOrWhiteSpace(displayName) ? targetType.Name : displayName,
                 targetType: targetType));
         }
     }
@@ -50,20 +37,13 @@ public static class TargetDescriptorRegistration
     /// </summary>
     private static bool IsDiscoverableTargetType(Type targetType)
     {
-        if (targetType == null || targetType.IsAbstract || !targetType.IsPublic)
-        {
-            return false;
-        }
-
-        if (!typeof(IOperationTarget).IsAssignableFrom(targetType))
-        {
-            return false;
-        }
-
         /* Hosts and path factories create targets through the default Activator path today, so discoverable target types
            must keep a public constructor that accepts the serialized target path. */
-        return targetType.GetConstructor(new[] { typeof(string) }) != null
-            && targetType.GetCustomAttributes(typeof(TargetAttribute), inherit: false).Any();
+        return !targetType.IsAbstract
+            && targetType.IsPublic
+            && typeof(IOperationTarget).IsAssignableFrom(targetType)
+            && targetType.GetConstructor(new[] { typeof(string) }) != null
+            && targetType.IsDefined(typeof(TargetAttribute), inherit: false);
     }
 
     /// <summary>

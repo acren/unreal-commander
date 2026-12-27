@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using LocalAutomation.Extensions.Abstractions;
 using LocalAutomation.Runtime;
 
 namespace LocalAutomation.Application;
@@ -16,12 +17,15 @@ internal sealed class SettingsLayerDefinitionProvider
     private readonly string _userTargetSettingsDirectoryPath;
     // Context-free application settings live in the host app-data root.
     private readonly string _globalSettingsFilePath;
+    // Target discovery resolves runtime targets into registered ids.
+    private readonly TargetDiscoveryService _targets;
 
     /// <summary>
     /// Creates a provider for one application host's persisted settings file layout.
     /// </summary>
-    public SettingsLayerDefinitionProvider(string appDataRootPath, string targetSettingsFileName)
+    public SettingsLayerDefinitionProvider(string appDataRootPath, string targetSettingsFileName, TargetDiscoveryService targets)
     {
+        _targets = targets ?? throw new ArgumentNullException(nameof(targets));
         if (string.IsNullOrWhiteSpace(appDataRootPath))
         {
             throw new ArgumentException("App data root path must be provided.", nameof(appDataRootPath));
@@ -46,21 +50,32 @@ internal sealed class SettingsLayerDefinitionProvider
     }
 
     /// <summary>
-    /// Creates the target-scoped ordered layer stack from lowest to highest precedence.
+    /// Creates the target-scoped ordered layer stack from lowest to highest precedence for a registered target.
+    /// Returns false for null or unregistered targets so callers can no-op.
     /// </summary>
-    public IReadOnlyList<LayeredSettingsPersistenceEngine.LayerDefinition> CreateTargetLayers(string targetPath, TargetKey targetKey)
+    public bool TryCreateTargetLayers(
+        IOperationTarget? target,
+        out TargetTypeId targetTypeId,
+        out IReadOnlyList<LayeredSettingsPersistenceEngine.LayerDefinition> layers)
     {
-        if (string.IsNullOrWhiteSpace(targetPath))
+        if (target == null || _targets.GetTargetTypeId(target) is not TargetTypeId resolvedTargetTypeId)
         {
-            throw new ArgumentException("Target path must be provided.", nameof(targetPath));
+            targetTypeId = default;
+            layers = Array.Empty<LayeredSettingsPersistenceEngine.LayerDefinition>();
+            return false;
         }
 
-        return new LayeredSettingsPersistenceEngine.LayerDefinition[]
+        // The key builder rejects an empty target path before the path selects any settings file.
+        string targetPath = target.TargetPath;
+        TargetKey targetKey = TargetKeyUtility.BuildTargetKey(resolvedTargetTypeId, targetPath);
+        targetTypeId = resolvedTargetTypeId;
+        layers = new LayeredSettingsPersistenceEngine.LayerDefinition[]
         {
             new(PersistenceScope.Global, "global", _globalSettingsFilePath),
             new(PersistenceScope.TargetLocal, "target_local", GetTargetLocalSettingsFilePath(targetPath)),
             new(PersistenceScope.UserTargetOverride, "user_override", GetUserTargetOverrideFilePath(targetKey))
         };
+        return true;
     }
 
     /// <summary>
@@ -93,13 +108,6 @@ internal sealed class SettingsLayerDefinitionProvider
     /// </summary>
     private static string SanitizeFileName(string value)
     {
-        char[] invalidChars = Path.GetInvalidFileNameChars();
-        string sanitized = value;
-        foreach (char invalidChar in invalidChars)
-        {
-            sanitized = sanitized.Replace(invalidChar, '_');
-        }
-
-        return sanitized;
+        return string.Join('_', value.Split(Path.GetInvalidFileNameChars()));
     }
 }

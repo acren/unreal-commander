@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using LocalAutomation.Extensions.Abstractions;
 
@@ -61,12 +62,14 @@ public sealed class ExtensionCatalog : IExtensionRegistry
     /// </summary>
     public void RegisterModule(IExtensionModule module)
     {
-        if (module == null)
+        ArgumentNullException.ThrowIfNull(module);
+
+        // Duplicate module registration would duplicate the module's contributed descriptors.
+        if (_modules.Any(existingModule => string.Equals(existingModule.Id, module.Id, StringComparison.OrdinalIgnoreCase)))
         {
-            throw new ArgumentNullException(nameof(module));
+            throw new InvalidOperationException($"Extension module '{module.Id}' is already registered.");
         }
 
-        EnsureUniqueModule(module);
         _currentRegisteringModule = module;
         try
         {
@@ -94,12 +97,9 @@ public sealed class ExtensionCatalog : IExtensionRegistry
     /// </summary>
     public string? GetOwningModuleId(Assembly assembly)
     {
-        if (assembly == null)
-        {
-            throw new ArgumentNullException(nameof(assembly));
-        }
+        ArgumentNullException.ThrowIfNull(assembly);
 
-        return _assemblyOwners.TryGetValue(assembly, out string? moduleId) ? moduleId : null;
+        return _assemblyOwners.GetValueOrDefault(assembly);
     }
 
     /// <summary>
@@ -107,14 +107,8 @@ public sealed class ExtensionCatalog : IExtensionRegistry
     /// </summary>
     public void RegisterTarget(TargetDescriptor descriptor)
     {
-        if (descriptor == null)
-        {
-            throw new ArgumentNullException(nameof(descriptor));
-        }
-
-        EnsureUniqueId(descriptor.Id, _targets, static item => item.Id, nameof(descriptor));
-        _targets.Add(descriptor);
-        RecordAssemblyOwner(descriptor.TargetType.Assembly);
+        ArgumentNullException.ThrowIfNull(descriptor);
+        Register(descriptor, _targets, static item => item.Id, descriptor.TargetType.Assembly);
     }
 
     /// <summary>
@@ -122,14 +116,8 @@ public sealed class ExtensionCatalog : IExtensionRegistry
     /// </summary>
     public void RegisterOperation(OperationDescriptor descriptor)
     {
-        if (descriptor == null)
-        {
-            throw new ArgumentNullException(nameof(descriptor));
-        }
-
-        EnsureUniqueId(descriptor.Id, _operations, static item => item.Id, nameof(descriptor));
-        _operations.Add(descriptor);
-        RecordAssemblyOwner(descriptor.OperationType.Assembly);
+        ArgumentNullException.ThrowIfNull(descriptor);
+        Register(descriptor, _operations, static item => item.Id, descriptor.OperationType.Assembly);
     }
 
     /// <summary>
@@ -137,28 +125,17 @@ public sealed class ExtensionCatalog : IExtensionRegistry
     /// </summary>
     public void RegisterTargetFactory(ITargetFactory factory)
     {
-        if (factory == null)
-        {
-            throw new ArgumentNullException(nameof(factory));
-        }
-
-        EnsureUniqueId(factory.Id, _targetFactories, static item => item.Id, nameof(factory));
-        _targetFactories.Add(factory);
-        RecordAssemblyOwner(factory.GetType().Assembly);
+        ArgumentNullException.ThrowIfNull(factory);
+        Register(factory, _targetFactories, static item => item.Id, factory.GetType().Assembly);
     }
 
+    /// <summary>
     /// Registers a context action after checking that its identifier is unique.
     /// </summary>
     public void RegisterContextAction(ContextActionDescriptor descriptor)
     {
-        if (descriptor == null)
-        {
-            throw new ArgumentNullException(nameof(descriptor));
-        }
-
-        EnsureUniqueId(descriptor.Id, _contextActions, static item => item.Id, nameof(descriptor));
-        _contextActions.Add(descriptor);
-        RecordAssemblyOwner(descriptor.TargetType.Assembly);
+        ArgumentNullException.ThrowIfNull(descriptor);
+        Register(descriptor, _contextActions, static item => item.Id, descriptor.TargetType.Assembly);
     }
 
     /// <summary>
@@ -166,14 +143,8 @@ public sealed class ExtensionCatalog : IExtensionRegistry
     /// </summary>
     public void RegisterOptionEditorAdapter(IOptionEditorAdapter adapter)
     {
-        if (adapter == null)
-        {
-            throw new ArgumentNullException(nameof(adapter));
-        }
-
-        EnsureUniqueId(adapter.Id, _optionEditorAdapters, static item => item.Id, nameof(adapter));
-        _optionEditorAdapters.Add(adapter);
-        RecordAssemblyOwner(adapter.GetType().Assembly);
+        ArgumentNullException.ThrowIfNull(adapter);
+        Register(adapter, _optionEditorAdapters, static item => item.Id, adapter.GetType().Assembly);
     }
 
     /// <summary>
@@ -181,14 +152,25 @@ public sealed class ExtensionCatalog : IExtensionRegistry
     /// </summary>
     public void RegisterSettingValueConverter(ISettingValueConverter converter)
     {
-        if (converter == null)
+        ArgumentNullException.ThrowIfNull(converter);
+        Register(converter, _settingValueConverters, static item => item.Id, converter.GetType().Assembly);
+    }
+
+    /// <summary>
+    /// Adds one contribution to its descriptor category and records the owner of its assembly. Rejects a duplicate
+    /// identifier inside the category so lookup remains deterministic.
+    /// </summary>
+    private void Register<T, TId>(T item, List<T> items, Func<T, TId> getId, Assembly assembly)
+        where TId : notnull
+    {
+        TId id = getId(item);
+        if (items.Any(existingItem => EqualityComparer<TId>.Default.Equals(getId(existingItem), id)))
         {
-            throw new ArgumentNullException(nameof(converter));
+            throw new InvalidOperationException($"A descriptor with id '{id}' is already registered.");
         }
 
-        EnsureUniqueId(converter.Id, _settingValueConverters, static item => item.Id, nameof(converter));
-        _settingValueConverters.Add(converter);
-        RecordAssemblyOwner(converter.GetType().Assembly);
+        items.Add(item);
+        RecordAssemblyOwner(assembly);
     }
 
     /// <summary>
@@ -202,47 +184,13 @@ public sealed class ExtensionCatalog : IExtensionRegistry
             return;
         }
 
-        if (_assemblyOwners.TryGetValue(assembly, out string? existingModuleId))
+        if (_assemblyOwners.TryGetValue(assembly, out string? existingModuleId)
+            && !string.Equals(existingModuleId, _currentRegisteringModule.Id, StringComparison.Ordinal))
         {
-            if (!string.Equals(existingModuleId, _currentRegisteringModule.Id, StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(
-                    $"Assembly '{assembly.GetName().Name}' is already owned by module '{existingModuleId}' and cannot also be owned by '{_currentRegisteringModule.Id}'.");
-            }
-
-            return;
+            throw new InvalidOperationException(
+                $"Assembly '{assembly.GetName().Name}' is already owned by module '{existingModuleId}' and cannot also be owned by '{_currentRegisteringModule.Id}'.");
         }
 
         _assemblyOwners[assembly] = _currentRegisteringModule.Id;
-    }
-
-    /// <summary>
-    /// Prevents the same module from being registered more than once because duplicate registration would duplicate
-    /// its contributed descriptors.
-    /// </summary>
-    private void EnsureUniqueModule(IExtensionModule module)
-    {
-        foreach (IExtensionModule existingModule in _modules)
-        {
-            if (string.Equals(existingModule.Id, module.Id, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException($"Extension module '{module.Id}' is already registered.");
-            }
-        }
-    }
-
-    /// <summary>
-    /// Prevents duplicate identifiers inside a single descriptor category so future lookup remains deterministic.
-    /// </summary>
-    private static void EnsureUniqueId<TId, T>(TId id, IEnumerable<T> items, Func<T, TId> selector, string paramName)
-        where TId : notnull
-    {
-        foreach (T item in items)
-        {
-            if (EqualityComparer<TId>.Default.Equals(selector(item), id))
-            {
-                throw new InvalidOperationException($"A descriptor with id '{id}' is already registered.");
-            }
-        }
     }
 }

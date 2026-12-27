@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using LocalAutomation.Runtime;
@@ -49,20 +50,7 @@ public sealed class ApplicationSettings : INotifyPropertyChanged
     public string OutputRootPath
     {
         get => _outputRootPath;
-        set
-        {
-            string normalizedValue = string.IsNullOrWhiteSpace(value)
-                ? _defaultOutputRootPath
-                : value.Trim();
-
-            if (string.Equals(_outputRootPath, normalizedValue, StringComparison.Ordinal))
-            {
-                return;
-            }
-
-            _outputRootPath = normalizedValue;
-            OnPropertyChanged();
-        }
+        set => SetProperty(ref _outputRootPath, string.IsNullOrWhiteSpace(value) ? _defaultOutputRootPath : value.Trim());
     }
 
     /// <summary>
@@ -75,20 +63,7 @@ public sealed class ApplicationSettings : INotifyPropertyChanged
     public string TempRootPath
     {
         get => _tempRootPath;
-        set
-        {
-            string normalizedValue = string.IsNullOrWhiteSpace(value)
-                ? _defaultTempRootPath
-                : value.Trim();
-
-            if (string.Equals(_tempRootPath, normalizedValue, StringComparison.Ordinal))
-            {
-                return;
-            }
-
-            _tempRootPath = normalizedValue;
-            OnPropertyChanged();
-        }
+        set => SetProperty(ref _tempRootPath, string.IsNullOrWhiteSpace(value) ? _defaultTempRootPath : value.Trim());
     }
 
     /// <summary>
@@ -100,16 +75,7 @@ public sealed class ApplicationSettings : INotifyPropertyChanged
     public bool EnablePerformanceTelemetry
     {
         get => _enablePerformanceTelemetry;
-        set
-        {
-            if (_enablePerformanceTelemetry == value)
-            {
-                return;
-            }
-
-            _enablePerformanceTelemetry = value;
-            OnPropertyChanged();
-        }
+        set => SetProperty(ref _enablePerformanceTelemetry, value);
     }
 
     /// <summary>
@@ -121,19 +87,7 @@ public sealed class ApplicationSettings : INotifyPropertyChanged
     public double MinimumPerformanceTelemetryMilliseconds
     {
         get => _minimumPerformanceTelemetryMilliseconds;
-        set
-        {
-            double normalizedValue = double.IsNaN(value) || double.IsInfinity(value)
-                ? 0
-                : Math.Max(0, value);
-            if (Math.Abs(_minimumPerformanceTelemetryMilliseconds - normalizedValue) < 0.001)
-            {
-                return;
-            }
-
-            _minimumPerformanceTelemetryMilliseconds = normalizedValue;
-            OnPropertyChanged();
-        }
+        set => SetMilliseconds(ref _minimumPerformanceTelemetryMilliseconds, value);
     }
 
     /// <summary>
@@ -146,19 +100,7 @@ public sealed class ApplicationSettings : INotifyPropertyChanged
     public double MinimumVisiblePerformanceTelemetryScopeMilliseconds
     {
         get => _minimumVisiblePerformanceTelemetryScopeMilliseconds;
-        set
-        {
-            double normalizedValue = double.IsNaN(value) || double.IsInfinity(value)
-                ? 0
-                : Math.Max(0, value);
-            if (Math.Abs(_minimumVisiblePerformanceTelemetryScopeMilliseconds - normalizedValue) < 0.001)
-            {
-                return;
-            }
-
-            _minimumVisiblePerformanceTelemetryScopeMilliseconds = normalizedValue;
-            OnPropertyChanged();
-        }
+        set => SetMilliseconds(ref _minimumVisiblePerformanceTelemetryScopeMilliseconds, value);
     }
 
     /// <summary>
@@ -170,17 +112,7 @@ public sealed class ApplicationSettings : INotifyPropertyChanged
     public LogLevel DisplayMinimumLogLevel
     {
         get => _displayMinimumLogLevel;
-        set
-        {
-            LogLevel normalizedValue = NormalizeLogLevel(value);
-            if (_displayMinimumLogLevel == normalizedValue)
-            {
-                return;
-            }
-
-            _displayMinimumLogLevel = normalizedValue;
-            OnPropertyChanged();
-        }
+        set => SetProperty(ref _displayMinimumLogLevel, NormalizeLogLevel(value));
     }
 
     /// <summary>
@@ -192,17 +124,7 @@ public sealed class ApplicationSettings : INotifyPropertyChanged
     public LogLevel FileMinimumLogLevel
     {
         get => _fileMinimumLogLevel;
-        set
-        {
-            LogLevel normalizedValue = NormalizeLogLevel(value);
-            if (_fileMinimumLogLevel == normalizedValue)
-            {
-                return;
-            }
-
-            _fileMinimumLogLevel = normalizedValue;
-            OnPropertyChanged();
-        }
+        set => SetProperty(ref _fileMinimumLogLevel, NormalizeLogLevel(value));
     }
 
     /// <summary>
@@ -215,16 +137,7 @@ public sealed class ApplicationSettings : INotifyPropertyChanged
     public bool RevealHiddenTasks
     {
         get => _revealHiddenTasks;
-        set
-        {
-            if (_revealHiddenTasks == value)
-            {
-                return;
-            }
-
-            _revealHiddenTasks = value;
-            OnPropertyChanged();
-        }
+        set => SetProperty(ref _revealHiddenTasks, value);
     }
 
     /// <summary>
@@ -236,10 +149,28 @@ public sealed class ApplicationSettings : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Raises the property-changed event for the provided preference name.
+    /// Stores a changed preference value and raises the property-changed event for the provided preference name.
     /// </summary>
-    private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
+    private void SetProperty<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
     {
+        if (EqualityComparer<T>.Default.Equals(field, value))
+        {
+            return;
+        }
+
+        field = value;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+    }
+
+    /// <summary>
+    /// Stores a finite, non-negative duration and ignores changes smaller than the 0.001 ms tolerance.
+    /// </summary>
+    private void SetMilliseconds(ref double field, double value, [CallerMemberName] string? propertyName = null)
+    {
+        double normalizedValue = double.IsFinite(value) ? Math.Max(0, value) : 0;
+        if (Math.Abs(field - normalizedValue) >= 0.001)
+        {
+            SetProperty(ref field, normalizedValue, propertyName);
+        }
     }
 }

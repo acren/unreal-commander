@@ -7,58 +7,42 @@ using Newtonsoft.Json.Linq;
 namespace LocalAutomation.Persistence;
 
 /// <summary>
-/// Provides reusable JSON file persistence with optional token preprocessing so apps can centralize file I/O while
-/// keeping state-specific serialization rules outside the store.
+/// Provides reusable JSON file persistence so apps can centralize file I/O while keeping state-specific serialization
+/// rules outside the store.
 /// </summary>
-public sealed class JsonFileStateStore<TState> where TState : class
+public sealed class JsonFileStateStore<TState> where TState : class, new()
 {
-    private readonly Func<TState> _createDefaultState;
     private readonly Func<JsonSerializer> _createSerializer;
     private readonly string _filePath;
-    private readonly Action<Exception>? _onLoadException;
-    private readonly Func<JToken, bool>? _preprocessToken;
 
     /// <summary>
     /// Creates a JSON-backed state store for a single file path.
     /// </summary>
-    public JsonFileStateStore(
-        string filePath,
-        Func<TState> createDefaultState,
-        Func<JsonSerializer> createSerializer,
-        Func<JToken, bool>? preprocessToken = null,
-        Action<Exception>? onLoadException = null)
+    public JsonFileStateStore(string filePath, Func<JsonSerializer> createSerializer)
     {
         _filePath = filePath ?? throw new ArgumentNullException(nameof(filePath));
-        _createDefaultState = createDefaultState ?? throw new ArgumentNullException(nameof(createDefaultState));
         _createSerializer = createSerializer ?? throw new ArgumentNullException(nameof(createSerializer));
-        _preprocessToken = preprocessToken;
-        _onLoadException = onLoadException;
     }
 
     /// <summary>
     /// Loads state from disk, falling back to a default instance when the file is missing or load fails.
     /// </summary>
-    public JsonStateLoadResult<TState> Load()
+    public TState Load()
     {
         if (!File.Exists(_filePath))
         {
-            return new JsonStateLoadResult<TState>(_createDefaultState(), false);
+            return new TState();
         }
 
         try
         {
-            string jsonText = File.ReadAllText(_filePath);
-            JToken jsonToken = JToken.Parse(jsonText);
-            bool wasModified = _preprocessToken?.Invoke(jsonToken) ?? false;
-
-            JsonSerializer serializer = _createSerializer();
-            TState? state = jsonToken.ToObject<TState>(serializer);
-            return new JsonStateLoadResult<TState>(state ?? _createDefaultState(), wasModified);
+            JToken jsonToken = JToken.Parse(File.ReadAllText(_filePath));
+            return jsonToken.ToObject<TState>(_createSerializer()) ?? new TState();
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            _onLoadException?.Invoke(ex);
-            return new JsonStateLoadResult<TState>(_createDefaultState(), false);
+            // An unreadable or malformed file loads as the default state.
+            return new TState();
         }
     }
 
@@ -67,10 +51,7 @@ public sealed class JsonFileStateStore<TState> where TState : class
     /// </summary>
     public void Save(TState state)
     {
-        if (state == null)
-        {
-            throw new ArgumentNullException(nameof(state));
-        }
+        ArgumentNullException.ThrowIfNull(state);
 
         StringBuilder stringBuilder = new();
         using StringWriter stringWriter = new(stringBuilder);

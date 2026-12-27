@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using LocalAutomation.Extensions.Abstractions;
 using LocalAutomation.Runtime;
 
@@ -55,20 +56,8 @@ public sealed class TargetDiscoveryService
     /// </summary>
     public TargetTypeId? GetTargetTypeId(IOperationTarget? target)
     {
-        if (target == null)
-        {
-            return null;
-        }
-
-        foreach (TargetDescriptor descriptor in _catalog.TargetDescriptors)
-        {
-            if (descriptor.TargetType.IsInstanceOfType(target))
-            {
-                return descriptor.Id;
-            }
-        }
-
-        return null;
+        // A null target is an instance of no type, so it resolves to no identifier.
+        return _catalog.TargetDescriptors.FirstOrDefault(descriptor => descriptor.TargetType.IsInstanceOfType(target))?.Id;
     }
 
     /// <summary>
@@ -77,66 +66,5 @@ public sealed class TargetDiscoveryService
     public bool IsTarget(IOperationTarget? target)
     {
         return GetTargetTypeId(target) != null;
-    }
-
-    /// <summary>
-    /// Returns whether the provided target currently reports itself as valid.
-    /// </summary>
-    public bool IsValidTarget(IOperationTarget target)
-    {
-        if (target == null)
-        {
-            throw new ArgumentNullException(nameof(target));
-        }
-
-        return target.IsValid;
-    }
-
-    /// <summary>
-    /// Returns the user-facing display name for the provided target.
-    /// </summary>
-    public string GetDisplayName(IOperationTarget target)
-    {
-        if (target == null)
-        {
-            throw new ArgumentNullException(nameof(target));
-        }
-
-        return target.DisplayName;
-    }
-
-    /// <summary>
-    /// Returns the user-facing type name for the provided target.
-    /// </summary>
-    public string GetTypeName(IOperationTarget target)
-    {
-        if (target == null)
-        {
-            throw new ArgumentNullException(nameof(target));
-        }
-
-        return target.TypeName;
-    }
-
-    /// <summary>
-    /// Returns the stable path or source string for the provided target.
-    /// </summary>
-    public string GetTargetPath(IOperationTarget target)
-    {
-        if (target == null)
-        {
-            throw new ArgumentNullException(nameof(target));
-        }
-
-        return target.TargetPath;
-    }
-
-    /// <summary>
-    /// Returns the runtime type name for the provided target so persistence can disambiguate target kinds that share a
-    /// path.
-    /// </summary>
-    public string GetRuntimeTypeName(IOperationTarget target)
-    {
-        return target?.GetType().FullName ?? throw new ArgumentNullException(nameof(target));
     }
 }

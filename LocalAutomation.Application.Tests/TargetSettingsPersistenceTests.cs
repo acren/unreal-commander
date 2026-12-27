@@ -47,14 +47,14 @@ public sealed class TargetSettingsPersistenceTests
                         defaultTempRootPath: tempRoot))
                 .BuildLocalAutomationServiceProvider();
 
-            // Apply target settings through the public target persistence flow rather than inspecting layer internals.
+            // Apply target settings through the public option persistence flow rather than inspecting layer internals.
             DirectoryBackedTestTarget target = new(targetDirectory);
-            TargetSettingsOwner settingsOwner = new();
+            TargetLocalTestOptions optionSet = new();
 
-            services.GetRequiredService<TargetSettingsService>().Apply(settingsOwner, target);
+            services.GetRequiredService<OperationSessionService>().ApplyOptionValues(new[] { optionSet }, target);
 
-            // The persisted value should replace the owner default when the target-local file is in the target directory.
-            Assert.Equal(persistedValue, settingsOwner.Value);
+            // The persisted value should replace the option default when the target-local file is in the target directory.
+            Assert.Equal(persistedValue, optionSet.Value);
         }
         finally
         {
@@ -116,9 +116,9 @@ public sealed class TargetSettingsPersistenceTests
     }
 
     /// <summary>
-    /// Minimal target settings owner with one target-local value under an explicit stable key.
+    /// Minimal option set with one target-local value under an explicit stable key.
     /// </summary>
-    private sealed class TargetSettingsOwner
+    private sealed class TargetLocalTestOptions : OperationOptions
     {
         /// <summary>
         /// Gets or sets the value loaded from the target-local settings layer.

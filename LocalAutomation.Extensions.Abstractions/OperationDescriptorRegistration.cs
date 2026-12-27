@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using LocalAutomation.Runtime;
 
 namespace LocalAutomation.Extensions.Abstractions;
@@ -14,76 +15,56 @@ public static class OperationDescriptorRegistration
     /// <summary>
     /// Registers all discoverable operations from the provided assembly into the supplied extension registry.
     /// </summary>
-    public static void RegisterOperationsFromAssembly(IExtensionRegistry registry, IExtensionModule module, System.Reflection.Assembly assembly)
+    public static void RegisterOperationsFromAssembly(IExtensionRegistry registry, IExtensionModule module, Assembly assembly)
     {
-        if (registry == null)
-        {
-            throw new ArgumentNullException(nameof(registry));
-        }
-
-        if (module == null)
-        {
-            throw new ArgumentNullException(nameof(module));
-        }
-
-        if (assembly == null)
-        {
-            throw new ArgumentNullException(nameof(assembly));
-        }
+        ArgumentNullException.ThrowIfNull(registry);
+        ArgumentNullException.ThrowIfNull(module);
+        ArgumentNullException.ThrowIfNull(assembly);
 
         /* Explicit attributes are the opt-in boundary for user-visible operations, so internal helper operations stay
            invisible even when they are public and reflectable. */
-        IReadOnlyList<Type> operationTypes = assembly
+        IEnumerable<OperationDescriptor> descriptors = assembly
             .GetTypes()
             .Where(IsDiscoverableOperationType)
-            .OrderBy(type => type.GetCustomAttributes(typeof(OperationAttribute), inherit: false).Cast<OperationAttribute>().Single().SortOrder)
-            .ThenBy(type => CreateOperation(type).OperationName, StringComparer.Ordinal)
-            .ToList();
-
-        foreach (Type operationType in operationTypes)
+            .Select(type => CreateDescriptor(module, type))
+            .OrderBy(descriptor => descriptor.SortOrder)
+            .ThenBy(descriptor => descriptor.DisplayName, StringComparer.Ordinal);
+        foreach (OperationDescriptor descriptor in descriptors)
         {
-            OperationAttribute metadata = operationType.GetCustomAttributes(typeof(OperationAttribute), inherit: false)
-                .Cast<OperationAttribute>()
-                .Single();
-            Operation operation = CreateOperation(operationType);
-            registry.RegisterOperation(new OperationDescriptor(
-                id: BuildOperationId(module, operationType),
-                displayName: operation.OperationName,
-                operationType: operationType,
-                supportedTargetTypes: GetSupportedTargetTypes(operationType),
-                sortOrder: metadata.SortOrder));
+            registry.RegisterOperation(descriptor);
         }
+    }
+
+    /// <summary>
+    /// Builds the descriptor for one discoverable operation type. A temporary operation instance supplies the display name.
+    /// </summary>
+    private static OperationDescriptor CreateDescriptor(IExtensionModule module, Type operationType)
+    {
+        return new OperationDescriptor(
+            id: BuildOperationId(module, operationType),
+            displayName: Operation.CreateOperation(operationType).OperationName,
+            operationType: operationType,
+            supportedTargetTypes: new[] { GetSupportedTargetType(operationType) },
+            sortOrder: operationType.GetCustomAttribute<OperationAttribute>(inherit: false)!.SortOrder);
     }
 
     /// <summary>
     /// Extracts the runtime target type from generic operation base classes such as UnrealOperation&lt;T&gt; so extensions do
     /// not need to duplicate target-compatibility inference in each module.
     /// </summary>
-    private static IReadOnlyList<Type> GetSupportedTargetTypes(Type operationType)
+    private static Type GetSupportedTargetType(Type operationType)
     {
-        List<Type> supportedTargetTypes = new();
-        Type? currentType = operationType;
-        while (currentType != null)
+        for (Type? currentType = operationType; currentType != null; currentType = currentType.BaseType)
         {
-            if (currentType.IsGenericType)
+            // Non-generic types have no generic arguments, so they never match.
+            if (currentType.GetGenericArguments() is [Type targetType] && typeof(IOperationTarget).IsAssignableFrom(targetType))
             {
-                Type[] genericArguments = currentType.GetGenericArguments();
-                if (genericArguments.Length == 1 && typeof(IOperationTarget).IsAssignableFrom(genericArguments[0]))
-                {
-                    supportedTargetTypes.Add(genericArguments[0]);
-                    break;
-                }
+                return targetType;
             }
-
-            currentType = currentType.BaseType;
         }
 
-        if (supportedTargetTypes.Count == 0)
-        {
-            supportedTargetTypes.Add(typeof(IOperationTarget));
-        }
-
-        return supportedTargetTypes;
+        // An operation without a typed base class supports every target.
+        return typeof(IOperationTarget);
     }
 
     /// <summary>
@@ -91,29 +72,14 @@ public static class OperationDescriptorRegistration
     /// </summary>
     private static bool IsDiscoverableOperationType(Type operationType)
     {
-        if (operationType == null || operationType.IsAbstract || !operationType.IsPublic)
-        {
-            return false;
-        }
-
-        if (!typeof(Operation).IsAssignableFrom(operationType))
-        {
-            return false;
-        }
-
         /* The host still instantiates runtime operations through the default Activator path when building descriptors and
            when later executing by registered type, so discoverable operations must keep a public parameterless
            constructor. */
-        return operationType.GetConstructor(Type.EmptyTypes) != null
-            && operationType.GetCustomAttributes(typeof(OperationAttribute), inherit: false).Any();
-    }
-
-    /// <summary>
-    /// Creates one runtime operation instance for descriptor display-name extraction.
-    /// </summary>
-    private static Operation CreateOperation(Type operationType)
-    {
-        return Operation.CreateOperation(operationType);
+        return !operationType.IsAbstract
+            && operationType.IsPublic
+            && typeof(Operation).IsAssignableFrom(operationType)
+            && operationType.GetConstructor(Type.EmptyTypes) != null
+            && operationType.IsDefined(typeof(OperationAttribute), inherit: false);
     }
 
     /// <summary>

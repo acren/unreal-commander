@@ -24,27 +24,9 @@ internal sealed class LayeredSettingsPersistenceEngine
     /// <summary>
     /// Represents one materialized persisted settings layer in low-to-high precedence order.
     /// </summary>
-    private readonly record struct LoadedLayer
-    {
-        /// <summary>
-        /// Creates one loaded stack entry for a persisted settings layer.
-        /// </summary>
-        public LoadedLayer(LayerDefinition definition, PersistedSettingValueCollection values)
-        {
-            Definition = definition;
-            Values = values ?? throw new ArgumentNullException(nameof(values));
-        }
-
-        /// <summary>
-        /// Gets the definition that produced this loaded layer.
-        /// </summary>
-        public LayerDefinition Definition { get; }
-
-        /// <summary>
-        /// Gets the loaded values for this layer.
-        /// </summary>
-        public PersistedSettingValueCollection Values { get; }
-    }
+    /// <param name="Definition">The definition that produced this loaded layer.</param>
+    /// <param name="Values">The loaded values for this layer.</param>
+    private readonly record struct LoadedLayer(LayerDefinition Definition, PersistedSettingValueCollection Values);
 
     /// <summary>
     /// Defines one concrete persisted settings file layer in an ordered operation stack.
@@ -90,16 +72,18 @@ internal sealed class LayeredSettingsPersistenceEngine
     /// </summary>
     public IReadOnlyDictionary<string, JToken> ResolveEffectiveValues(IReadOnlyList<LayerDefinition> layerDefinitions)
     {
-        if (layerDefinitions == null)
-        {
-            throw new ArgumentNullException(nameof(layerDefinitions));
-        }
+        ArgumentNullException.ThrowIfNull(layerDefinitions);
 
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("ResolveEffectiveValues");
-        IReadOnlyList<LoadedLayer> layers = LoadLayers(layerDefinitions);
-        Dictionary<string, JToken> values = ResolveEffectiveValues(layers);
-        foreach (LoadedLayer layer in layers)
+        Dictionary<string, JToken> values = new(StringComparer.Ordinal);
+        foreach (LoadedLayer layer in LoadLayers(layerDefinitions))
         {
+            // Values from later stack entries override values from earlier entries.
+            foreach ((string key, JToken value) in layer.Values.Values)
+            {
+                values[key] = value.DeepClone();
+            }
+
             activity.SetTag(layer.Definition.Name + "_value.count", layer.Values.Values.Count);
         }
 
@@ -112,22 +96,29 @@ internal sealed class LayeredSettingsPersistenceEngine
     /// </summary>
     public void ApplyValues(object owner, IReadOnlyList<PersistedSettingDescriptor> descriptors, IReadOnlyDictionary<string, JToken> resolvedValues)
     {
-        if (owner == null)
-        {
-            throw new ArgumentNullException(nameof(owner));
-        }
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(descriptors);
+        ArgumentNullException.ThrowIfNull(resolvedValues);
 
-        if (descriptors == null)
+        foreach (PersistedSettingDescriptor descriptor in descriptors)
         {
-            throw new ArgumentNullException(nameof(descriptors));
-        }
+            // Properties without a stored or restorable value keep their current value.
+            if (!resolvedValues.TryGetValue(descriptor.Key, out JToken? token)
+                || !TryDeserializeValue(descriptor.ValueType, token, out object? restoredValue))
+            {
+                continue;
+            }
 
-        if (resolvedValues == null)
-        {
-            throw new ArgumentNullException(nameof(resolvedValues));
+            // Read-only properties can only receive items through their existing collection instance.
+            if (descriptor.Property.CanWrite)
+            {
+                descriptor.Property.SetValue(owner, restoredValue);
+            }
+            else
+            {
+                ApplyToExistingCollection(descriptor.Property.GetValue(owner), restoredValue);
+            }
         }
-
-        ApplyResolvedValues(owner, descriptors, resolvedValues);
     }
 
     /// <summary>
@@ -140,32 +131,39 @@ internal sealed class LayeredSettingsPersistenceEngine
         IReadOnlyDictionary<string, JToken> defaultValues,
         IReadOnlyList<LayerDefinition> layerDefinitions)
     {
-        if (batch == null)
-        {
-            throw new ArgumentNullException(nameof(batch));
-        }
+        ArgumentNullException.ThrowIfNull(batch);
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(descriptors);
+        ArgumentNullException.ThrowIfNull(defaultValues);
+        ArgumentNullException.ThrowIfNull(layerDefinitions);
 
-        if (owner == null)
+        List<LoadedLayer> layers = LoadLayers(layerDefinitions);
+        foreach (PersistedSettingDescriptor descriptor in descriptors)
         {
-            throw new ArgumentNullException(nameof(owner));
-        }
+            if (!TryReadValueToken(owner, descriptor, out JToken? token))
+            {
+                continue;
+            }
 
-        if (descriptors == null)
-        {
-            throw new ArgumentNullException(nameof(descriptors));
-        }
+            // The first stack entry with the owner's configured write scope receives the edit.
+            int writeLayerIndex = layers.FindIndex(layer => layer.Definition.Scope == descriptor.WriteScope);
+            if (writeLayerIndex < 0)
+            {
+                throw new InvalidOperationException($"Persisted setting '{descriptor.Key}' cannot be written because scope '{descriptor.WriteScope}' is not available in the current layer stack.");
+            }
 
-        if (defaultValues == null)
-        {
-            throw new ArgumentNullException(nameof(defaultValues));
+            // A value equal to the inherited value is removed so the write layer stays sparse.
+            string filePath = layers[writeLayerIndex].Definition.FilePath;
+            if (TryResolveInheritedToken(descriptor, defaultValues, layers, writeLayerIndex, out JToken? inheritedToken)
+                && JToken.DeepEquals(token, inheritedToken))
+            {
+                batch.RemoveValue(filePath, descriptor.Key);
+            }
+            else
+            {
+                batch.WriteValue(filePath, descriptor.Key, token!);
+            }
         }
-
-        if (layerDefinitions == null)
-        {
-            throw new ArgumentNullException(nameof(layerDefinitions));
-        }
-
-        CaptureSparseOwnerValues(batch, owner, descriptors, defaultValues, LoadLayers(layerDefinitions));
     }
 
     /// <summary>
@@ -183,20 +181,9 @@ internal sealed class LayeredSettingsPersistenceEngine
     /// </summary>
     public void AddMissingValueTokens(object owner, IReadOnlyList<PersistedSettingDescriptor> descriptors, IDictionary<string, JToken> values)
     {
-        if (owner == null)
-        {
-            throw new ArgumentNullException(nameof(owner));
-        }
-
-        if (descriptors == null)
-        {
-            throw new ArgumentNullException(nameof(descriptors));
-        }
-
-        if (values == null)
-        {
-            throw new ArgumentNullException(nameof(values));
-        }
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(descriptors);
+        ArgumentNullException.ThrowIfNull(values);
 
         foreach (PersistedSettingDescriptor descriptor in descriptors)
         {
@@ -210,23 +197,11 @@ internal sealed class LayeredSettingsPersistenceEngine
     /// <summary>
     /// Loads caller-materialized persisted layer definitions into stack entries from lowest to highest priority.
     /// </summary>
-    private static IReadOnlyList<LoadedLayer> LoadLayers(IReadOnlyList<LayerDefinition> layerDefinitions)
+    private static List<LoadedLayer> LoadLayers(IReadOnlyList<LayerDefinition> layerDefinitions)
     {
-        List<LoadedLayer> layers = new();
-        foreach (LayerDefinition definition in layerDefinitions)
-        {
-            layers.Add(LoadLayer(definition));
-        }
-
-        return layers;
-    }
-
-    /// <summary>
-    /// Loads one persisted layer definition and packages its scope, diagnostic name, and values into a stack entry.
-    /// </summary>
-    private static LoadedLayer LoadLayer(LayerDefinition definition)
-    {
-        return new LoadedLayer(definition, LoadCollection(definition.FilePath, definition.Name));
+        return layerDefinitions
+            .Select(definition => new LoadedLayer(definition, LoadCollection(definition.FilePath, definition.Name)))
+            .ToList();
     }
 
     /// <summary>
@@ -235,10 +210,7 @@ internal sealed class LayeredSettingsPersistenceEngine
     /// </summary>
     public void SaveCapturedSettings(PersistedSettingsWriteBatch batch)
     {
-        if (batch == null)
-        {
-            throw new ArgumentNullException(nameof(batch));
-        }
+        ArgumentNullException.ThrowIfNull(batch);
 
         IEnumerable<string> affectedFilePaths = batch.FileRemovals.Keys
             .Concat(batch.FileWrites.Keys)
@@ -267,42 +239,6 @@ internal sealed class LayeredSettingsPersistenceEngine
     }
 
     /// <summary>
-    /// Captures one settings owner as sparse write and removal operations for the owner's configured write scopes.
-    /// </summary>
-    private void CaptureSparseOwnerValues(
-        PersistedSettingsWriteBatch batch,
-        object owner,
-        IReadOnlyList<PersistedSettingDescriptor> descriptors,
-        IReadOnlyDictionary<string, JToken> defaultValues,
-        IReadOnlyList<LoadedLayer> layers)
-    {
-        foreach (PersistedSettingDescriptor descriptor in descriptors)
-        {
-            if (!TryReadValueToken(owner, descriptor, out JToken? token))
-            {
-                continue;
-            }
-
-            int writeLayerIndex = FindLayerIndex(layers, descriptor.WriteScope);
-            if (writeLayerIndex < 0)
-            {
-                throw new InvalidOperationException($"Persisted setting '{descriptor.Key}' cannot be written because scope '{descriptor.WriteScope}' is not available in the current layer stack.");
-            }
-
-            LoadedLayer writeLayer = layers[writeLayerIndex];
-
-            if (TryResolveInheritedToken(descriptor, defaultValues, layers, writeLayerIndex, out JToken? inheritedToken)
-                && JToken.DeepEquals(token, inheritedToken))
-            {
-                batch.RemoveValue(writeLayer.Definition.FilePath, descriptor.Key);
-                continue;
-            }
-
-            batch.WriteValue(writeLayer.Definition.FilePath, descriptor.Key, token!);
-        }
-    }
-
-    /// <summary>
     /// Resolves the value a layer inherits from lower stack entries before its own write is applied.
     /// </summary>
     private static bool TryResolveInheritedToken(
@@ -324,106 +260,34 @@ internal sealed class LayeredSettingsPersistenceEngine
     }
 
     /// <summary>
-    /// Returns the index of the first stack entry for the requested scope, or -1 when that layer is unavailable.
-    /// </summary>
-    private static int FindLayerIndex(IReadOnlyList<LoadedLayer> layers, PersistenceScope scope)
-    {
-        for (int layerIndex = 0; layerIndex < layers.Count; layerIndex++)
-        {
-            if (layers[layerIndex].Definition.Scope == scope)
-            {
-                return layerIndex;
-            }
-        }
-
-        return -1;
-    }
-
-    /// <summary>
-    /// Merges loaded stack entries into one effective value map where later stack entries override earlier entries.
-    /// </summary>
-    private static Dictionary<string, JToken> ResolveEffectiveValues(IReadOnlyList<LoadedLayer> layers)
-    {
-        Dictionary<string, JToken> values = new(StringComparer.Ordinal);
-        foreach (LoadedLayer layer in layers)
-        {
-            OverlayValues(values, layer.Values);
-        }
-
-        return values;
-    }
-
-    /// <summary>
-    /// Overlays one persisted value collection onto the effective result map.
-    /// </summary>
-    private static void OverlayValues(IDictionary<string, JToken> destination, PersistedSettingValueCollection source)
-    {
-        foreach ((string key, JToken value) in source.Values)
-        {
-            destination[key] = value.DeepClone();
-        }
-    }
-
-    /// <summary>
-    /// Applies already-resolved values to one reflected settings owner.
-    /// </summary>
-    private void ApplyResolvedValues(object owner, IReadOnlyList<PersistedSettingDescriptor> descriptors, IReadOnlyDictionary<string, JToken> resolvedValues)
-    {
-        foreach (PersistedSettingDescriptor descriptor in descriptors)
-        {
-            if (!resolvedValues.TryGetValue(descriptor.Key, out JToken? token))
-            {
-                continue;
-            }
-
-            if (!TryDeserializeValue(descriptor.ValueType, token, out object? restoredValue))
-            {
-                continue;
-            }
-
-            if (descriptor.Property.CanWrite)
-            {
-                descriptor.Property.SetValue(owner, restoredValue);
-                continue;
-            }
-
-            object? propertyValue = descriptor.Property.GetValue(owner);
-            ApplyToExistingCollection(propertyValue, restoredValue);
-        }
-    }
-
-    /// <summary>
     /// Loads one persisted value collection from disk while recording a tracing span for the storage layer involved.
     /// </summary>
     private static PersistedSettingValueCollection LoadCollection(string filePath, string layerName = "")
     {
         using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("LoadSettingsFile");
-        bool fileExists = File.Exists(filePath);
+        FileInfo file = new(filePath);
         activity.SetTag("layer.name", layerName)
-            .SetTag("file.exists", fileExists);
+            .SetTag("file.exists", file.Exists);
 
-        if (fileExists)
+        // FileInfo reads existence and length in one snapshot, so the length read does no further file access that can fail.
+        if (file.Exists)
         {
-            try
-            {
-                activity.SetTag("file.length", new FileInfo(filePath).Length);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
+            activity.SetTag("file.length", file.Length);
         }
 
-        JsonFileStateStore<PersistedSettingValueCollection> store = new(
-            filePath: filePath,
-            createDefaultState: static () => new PersistedSettingValueCollection(),
-            createSerializer: static () => new JsonSerializer());
-
-        PersistedSettingValueCollection state = store.Load().State;
+        PersistedSettingValueCollection state = CreateStore(filePath).Load();
         activity.SetTag("value.count", state.Values.Count);
         return state;
+    }
+
+    /// <summary>
+    /// Creates the JSON store that reads and writes one persisted settings file.
+    /// </summary>
+    private static JsonFileStateStore<PersistedSettingValueCollection> CreateStore(string filePath)
+    {
+        return new JsonFileStateStore<PersistedSettingValueCollection>(
+            filePath: filePath,
+            createSerializer: static () => new JsonSerializer());
     }
 
     /// <summary>
@@ -442,12 +306,7 @@ internal sealed class LayeredSettingsPersistenceEngine
             return;
         }
 
-        JsonFileStateStore<PersistedSettingValueCollection> store = new(
-            filePath: filePath,
-            createDefaultState: static () => new PersistedSettingValueCollection(),
-            createSerializer: static () => new JsonSerializer());
-
-        store.Save(state);
+        CreateStore(filePath).Save(state);
         // Log after the write completes so settings diagnostics describe files that were actually saved successfully.
         ApplicationLogger.Logger.LogInformation("Saved settings file '{SettingsFilePath}' with {SettingCount} value(s).", filePath, state.Values.Count);
     }
@@ -509,23 +368,13 @@ internal sealed class LayeredSettingsPersistenceEngine
             return value.ToString();
         }
 
-        if (nonNullableType == typeof(string) || nonNullableType == typeof(bool) || nonNullableType.IsPrimitive || nonNullableType == typeof(decimal))
+        if (nonNullableType == typeof(string) || nonNullableType.IsPrimitive || nonNullableType == typeof(decimal))
         {
             return value;
         }
 
-        if (value is IEnumerable enumerable && value is not string)
-        {
-            List<object?> items = new();
-            foreach (object? item in enumerable)
-            {
-                items.Add(item);
-            }
-
-            return items;
-        }
-
-        return null;
+        // Null marks a value with an unsupported type.
+        return (value is IEnumerable enumerable and not string) ? enumerable.Cast<object?>().ToList() : null;
     }
 
     /// <summary>

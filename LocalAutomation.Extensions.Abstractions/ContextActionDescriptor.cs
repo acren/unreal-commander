@@ -50,16 +50,7 @@ public sealed class ContextActionDescriptor
     /// </summary>
     public bool AppliesTo(object target)
     {
-        if (target == null)
-        {
-            return false;
-        }
-
-        if (!TargetType.IsInstanceOfType(target))
-        {
-            return false;
-        }
-
-        return CanExecute?.Invoke(target) ?? true;
+        // A null target is an instance of no type, so it never reaches the predicate.
+        return TargetType.IsInstanceOfType(target) && (CanExecute?.Invoke(target) ?? true);
     }
 }

@@ -52,10 +52,7 @@ internal sealed class ExecutionSessionLogWriter : IDisposable
     /// </summary>
     public static ExecutionSessionLogWriter? TryAttach(ExecutionSession session)
     {
-        if (session == null)
-        {
-            throw new ArgumentNullException(nameof(session));
-        }
+        ArgumentNullException.ThrowIfNull(session);
 
         if (string.IsNullOrWhiteSpace(session.LogFilePath))
         {

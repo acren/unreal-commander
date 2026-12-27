@@ -20,13 +20,4 @@ public static class TargetKeyUtility
 
         return new TargetKey($"{targetTypeId.Value}|{targetPath}");
     }
-
-    /// <summary>
-    /// Combines the serialized target descriptor identifier and target path into one stable persistence key.
-    /// </summary>
-    public static string BuildTargetKey(string targetTypeId, string targetPath)
-    {
-        TargetTypeId typedTargetTypeId = new(targetTypeId);
-        return BuildTargetKey(typedTargetTypeId, targetPath).Value;
-    }
 }
