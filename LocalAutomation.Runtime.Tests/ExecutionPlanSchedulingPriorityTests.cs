@@ -11,18 +11,8 @@ namespace LocalAutomation.Runtime.Tests;
 public sealed class ExecutionPlanSchedulingPriorityTests
 {
     /// <summary>
-    /// Confirms that equally ready sibling body tasks start in declared order when a shared lock forces the scheduler to
-    /// choose exactly one winner first.
-    /// </summary>
-    [Fact]
-    public async Task ReadySiblingBodiesStartInDeclaredOrder()
-    {
-        await AssertDeclaredFirstSiblingStartsFirstAsync("declared-order-lock");
-    }
-
-    /// <summary>
-    /// Confirms that the same declared-first sibling keeps winning across fresh plan builds, which would fail if the
-    /// scheduler were still tie-breaking equally ready work by random task id.
+    /// Confirms that equally ready sibling body tasks start in declared order across fresh plan builds when a shared lock
+    /// forces the scheduler to choose exactly one winner first. A tie-break by random task id would fail this test.
     /// </summary>
     [Fact]
     public async Task ReadySiblingBodiesStayDeterministicAcrossFreshPlans()
@@ -31,47 +21,38 @@ public sealed class ExecutionPlanSchedulingPriorityTests
            build should still prefer the declared-first sibling. */
         for (int runIndex = 0; runIndex < 10; runIndex += 1)
         {
-            await AssertDeclaredFirstSiblingStartsFirstAsync($"determinism-lock-{runIndex}");
-        }
-    }
+            // Arrange: first and second are equally ready, but a shared lock means only one body can actually start first.
+            ExecutionLock sharedLock = new($"determinism-lock-{runIndex}");
+            Signal<ExecutionTaskId> firstStarted = new();
+            Signal releaseWinner = new();
+            ExecutionTaskId firstTaskId = default;
+            ExecutionTaskId secondTaskId = default;
 
-    /// <summary>
-    /// Builds and runs one fresh plan with two sibling bodies that share a lock, and asserts that the declared-first body
-    /// starts first.
-    /// </summary>
-    private static async Task AssertDeclaredFirstSiblingStartsFirstAsync(string lockName)
-    {
-        // Arrange: first and second are equally ready, but a shared lock means only one body can actually start first.
-        ExecutionLock sharedLock = new(lockName);
-        Signal<ExecutionTaskId> firstStarted = new();
-        Signal releaseWinner = new();
-        ExecutionTaskId firstTaskId = default;
-        ExecutionTaskId secondTaskId = default;
-
-        Operation operation = new RuntimeTestUtilities.InlineOperation(root =>
-        {
-            root.Children(ExecutionChildMode.Parallel, scope =>
+            Operation operation = new RuntimeTestUtilities.InlineOperation(root =>
             {
-                scope.Task("First")
-                    .WithExecutionLocks(sharedLock)
-                    .Run(RuntimeTestUtilities.ReportIdUntilReleased(firstStarted, releaseWinner), out firstTaskId);
-                scope.Task("Second")
-                    .WithExecutionLocks(sharedLock)
-                    .Run(RuntimeTestUtilities.ReportIdUntilReleased(firstStarted, releaseWinner), out secondTaskId);
+                root.Children(ExecutionChildMode.Parallel, scope =>
+                {
+                    scope.Task("First")
+                        .WithExecutionLocks(sharedLock)
+                        .Run(RuntimeTestUtilities.ReportIdUntilReleased(firstStarted, releaseWinner), out firstTaskId);
+                    scope.Task("Second")
+                        .WithExecutionLocks(sharedLock)
+                        .Run(RuntimeTestUtilities.ReportIdUntilReleased(firstStarted, releaseWinner), out secondTaskId);
+                });
             });
-        });
 
-        // Act: execute once and capture whichever sibling body actually acquires the shared lock and starts first.
-        (_, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
-        ExecutionTaskId winnerTaskId = await firstStarted.WaitAsync(seconds: 1);
-        releaseWinner.Set();
-        OperationResult result = await executeTask;
+            // Act: execute once and capture whichever sibling body actually acquires the shared lock and starts first.
+            (_, Task<OperationResult> executeTask) = RuntimeTestUtilities.Start(operation);
+            ExecutionTaskId winnerTaskId = await firstStarted.WaitAsync(seconds: 1);
+            releaseWinner.Set();
+            OperationResult result = await executeTask;
 
-        // Assert: declared-first work should win the shared lock and the overall run still completes successfully.
-        Assert.NotEqual(default, firstTaskId);
-        Assert.NotEqual(default, secondTaskId);
-        Assert.Equal(firstTaskId, winnerTaskId);
-        Assert.Equal(ExecutionTaskOutcome.Completed, result.Outcome);
+            // Assert: declared-first work should win the shared lock and the overall run still completes successfully.
+            Assert.NotEqual(default, firstTaskId);
+            Assert.NotEqual(default, secondTaskId);
+            Assert.Equal(firstTaskId, winnerTaskId);
+            Assert.Equal(ExecutionTaskOutcome.Completed, result.Outcome);
+        }
     }
 
     /// <summary>
