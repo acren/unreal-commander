@@ -44,6 +44,12 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         /// </summary>
         protected override string? CheckRequirementsSatisfied(global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters)
         {
+            string? engineSelectionError = base.CheckRequirementsSatisfied(operationParameters);
+            if (engineSelectionError != null)
+            {
+                return engineSelectionError;
+            }
+
             BuildConfiguration configuration = operationParameters.GetOptions<OperationOptionTypes.BuildConfigurationOptions>().Configuration;
             try
             {

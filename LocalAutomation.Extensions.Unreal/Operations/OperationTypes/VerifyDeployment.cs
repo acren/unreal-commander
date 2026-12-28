@@ -63,6 +63,9 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             public string PackageOutputPath { get; }
         }
 
+        // Each selected engine gets its own verification branch.
+        protected override bool SupportsMultipleEngines => true;
+
         /// <summary>
         /// Validates that the selected engines are available and that deployment verification has a concrete
         /// example-project archive root before any authored tasks are allowed to run.
@@ -80,7 +83,8 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 return $"Example Projects Path does not exist: {exampleProjectsPath}";
             }
 
-            return GetMissingEngineValidationMessage(operationParameters);
+            return base.CheckRequirementsSatisfied(operationParameters)
+                ?? GetMissingEngineValidationMessage(operationParameters);
         }
 
         /// <summary>

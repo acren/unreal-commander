@@ -55,7 +55,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         // Fail early when the selected engine cannot even advertise the requested code platforms.
         protected override string? CheckRequirementsSatisfied(global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters)
         {
-            string? engineSelectionError = GetSingleEngineSelectionValidationMessage(operationParameters);
+            string? engineSelectionError = base.CheckRequirementsSatisfied(operationParameters);
             if (engineSelectionError != null)
             {
                 return engineSelectionError;

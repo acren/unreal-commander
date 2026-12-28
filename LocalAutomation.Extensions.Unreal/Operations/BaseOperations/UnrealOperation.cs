@@ -83,14 +83,19 @@ public abstract class UnrealOperation : global::LocalAutomation.Runtime.Operatio
     }
 
     /// <summary>
-    /// Returns the validation message for single-engine operations when too many explicit engines are selected.
+    /// Gets whether one run can use several selected engines. The default is one engine.
     /// </summary>
-    protected string? GetSingleEngineSelectionValidationMessage(ValidatedOperationParameters operationParameters)
+    protected virtual bool SupportsMultipleEngines => false;
+
+    /// <summary>
+    /// Rejects a selection of several engines when the operation uses only one. An override must include this check.
+    /// </summary>
+    protected override string? CheckRequirementsSatisfied(ValidatedOperationParameters operationParameters)
     {
-        // An empty selection is valid because these operations fall back to the target-derived engine.
-        return operationParameters.GetOptions<EngineVersionOptions>().EnabledEngines.Count <= 1
-            ? null
-            : "Select at most one engine, or clear the selection to use the target engine";
+        // A single-engine operation reads only the first selected engine, so it would ignore the others with no message.
+        return !SupportsMultipleEngines && operationParameters.GetOptions<EngineVersionOptions>().EnabledEngines.Count > 1
+            ? "Select at most one engine, or clear the selection to use the target engine"
+            : null;
     }
 
 }

@@ -25,6 +25,13 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         /// <summary>Checks staged-package availability without retaining a temporary runtime wrapper.</summary>
         protected override string? CheckRequirementsSatisfied(global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters)
         {
+            // The engine decides which staged package to look for, so the selection must be clear first.
+            string? engineSelectionError = base.CheckRequirementsSatisfied(operationParameters);
+            if (engineSelectionError != null)
+            {
+                return engineSelectionError;
+            }
+
             T target = GetRequiredTarget(operationParameters);
             Engine? engine = GetTargetEngineInstall(operationParameters);
             if (engine == null)

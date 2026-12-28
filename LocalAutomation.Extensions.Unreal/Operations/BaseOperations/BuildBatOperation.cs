@@ -45,7 +45,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.BaseOperations
         // Validate shared direct-UBT overrides once so every Build.bat-backed operation enforces the same limits.
         protected override string? CheckRequirementsSatisfied(global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters)
         {
-            string? engineSelectionError = GetSingleEngineSelectionValidationMessage(operationParameters);
+            string? engineSelectionError = base.CheckRequirementsSatisfied(operationParameters);
             if (engineSelectionError != null)
             {
                 return engineSelectionError;

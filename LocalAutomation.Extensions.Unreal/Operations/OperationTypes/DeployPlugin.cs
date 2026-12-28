@@ -1440,12 +1440,17 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
     [Operation(SortOrder = 10)]
     public class DeployPlugin : UnrealOperation<Plugin>
     {
+        // Each selected engine gets its own deploy branch.
+        protected override bool SupportsMultipleEngines => true;
+
+        /// <summary>Checks that every selected engine is available and supports the package settings.</summary>
         protected override string? CheckRequirementsSatisfied(global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters)
         {
-            string? missingEngineError = GetMissingEngineValidationMessage(operationParameters);
-            if (missingEngineError != null)
+            string? engineSelectionError = base.CheckRequirementsSatisfied(operationParameters)
+                ?? GetMissingEngineValidationMessage(operationParameters);
+            if (engineSelectionError != null)
             {
-                return missingEngineError;
+                return engineSelectionError;
             }
 
             // Every selected engine must support the package settings, because each one gets its own deploy branch.

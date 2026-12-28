@@ -16,13 +16,6 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         {
             using PerformanceActivityScope activity = PerformanceTelemetry.StartActivity("BuildPlugin.CheckRequirements");
             activity.SetTag("target.type", operationParameters.Target?.GetType().Name ?? string.Empty);
-            string? engineSelectionError = GetSingleEngineSelectionValidationMessage(operationParameters);
-            if (engineSelectionError != null)
-            {
-                activity.SetTag("result", engineSelectionError);
-                return engineSelectionError;
-            }
-
             Plugin plugin = GetRequiredTarget(operationParameters);
             activity.SetTag("plugin.path", plugin.Model.PluginPath)
                 .SetTag("descriptor.path", plugin.Model.UPluginPath);
