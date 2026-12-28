@@ -728,6 +728,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
             return base.GetDeclaredOptionSetTypes(target)
                 .Concat(new[]
                 {
+                    typeof(UbtOptions),
                     typeof(AutomationOptions),
                     typeof(PluginBuildOptions),
                     typeof(PluginDeployOptions)
@@ -1447,16 +1448,13 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 return missingEngineError;
             }
 
-            // Every selected engine must support the requested platforms, because each one gets its own deploy branch.
+            // Every selected engine must support the package settings, because each one gets its own deploy branch.
             foreach (Engine engine in operationParameters.GetOptions<EngineVersionOptions>().EnabledEngines)
             {
-                PluginBuildOptions platforms = operationParameters.GetOptions<PluginBuildOptions>();
-                string? platformRequirementsError = PluginBuildPlatformValidation.CheckRequirementsSatisfied(engine,
-                    PluginBuildPlatformValidation.GetRequestedTargetPlatforms(platforms.BuildWin64, platforms.BuildLinux,
-                        operationParameters.GetOptions<AdditionalArgumentsOptions>().Arguments));
-                if (platformRequirementsError != null)
+                string? packageRequirementsError = PackagePlugin.CheckEngineSupport(engine, operationParameters);
+                if (packageRequirementsError != null)
                 {
-                    return $"Engine {engine.Version.MajorMinorString}: {platformRequirementsError}";
+                    return $"Engine {engine.Version.MajorMinorString}: {packageRequirementsError}";
                 }
             }
 
@@ -1506,8 +1504,9 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         }
 
         /// <summary>
-        /// Plugin deployment exposes engine selection, automation toggles, plugin build settings, command pass-through
-        /// arguments, and deployment packaging controls so the user can configure the full archive/test flow up front.
+        /// Plugin deployment exposes engine selection, UBT options, automation toggles, plugin build settings, command
+        /// pass-through arguments, and deployment packaging controls so the user can configure the full archive/test flow
+        /// up front.
         /// </summary>
         protected override System.Collections.Generic.IEnumerable<System.Type> GetDeclaredOptionSetTypes(global::LocalAutomation.Runtime.IOperationTarget target)
         {
@@ -1515,6 +1514,7 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 .Concat(new[]
                 {
                     typeof(EngineVersionOptions),
+                    typeof(UbtOptions),
                     typeof(AutomationOptions),
                     typeof(PluginBuildOptions),
                     typeof(AdditionalArgumentsOptions),

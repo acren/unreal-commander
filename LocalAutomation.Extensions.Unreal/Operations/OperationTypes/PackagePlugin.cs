@@ -33,12 +33,13 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
         }
 
         /// <summary>
-        /// Packaging a plugin always exposes the plugin platform selection options used to build the final UAT request.
+        /// Packaging a plugin always exposes the plugin platform selection options used to build the final UAT request and
+        /// the UBT options that apply to its compilation.
         /// </summary>
         protected override System.Collections.Generic.IEnumerable<System.Type> GetDeclaredOptionSetTypes(global::LocalAutomation.Runtime.IOperationTarget target)
         {
             return base.GetDeclaredOptionSetTypes(target)
-                .Concat(new[] { typeof(PluginBuildOptions) });
+                .Concat(new[] { typeof(UbtOptions), typeof(PluginBuildOptions) });
         }
 
         protected override IEnumerable<global::LocalAutomation.Runtime.ExecutionLock> GetExecutionLocks(global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters)
@@ -66,6 +67,22 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 return null;
             }
 
+            return CheckEngineSupport(engine, operationParameters);
+        }
+
+        /// <summary>
+        /// Returns why the engine cannot package a plugin with the selected platforms and UBT options, or null when it can.
+        /// </summary>
+        internal static string? CheckEngineSupport(Engine engine, global::LocalAutomation.Runtime.ValidatedOperationParameters operationParameters)
+        {
+            /* Earlier UBT versions ignore UBT_EXTRA_ARGS, so these options would have no effect and give no warning.
+               No Hot Reload is safe with every engine, because BuildPlugin always disables hot reload. */
+            UbtOptions ubtOptions = operationParameters.GetOptions<UbtOptions>();
+            if (engine.Version < new EngineVersion(5, 5) && (ubtOptions.ForceHeaderGeneration || ubtOptions.NoSharedPch))
+            {
+                return "Plugin packaging supports Force Header Generation and No Shared PCH only in Unreal Engine 5.5 and later";
+            }
+
             PluginBuildOptions options = operationParameters.GetOptions<PluginBuildOptions>();
             return PluginBuildPlatformValidation.CheckRequirementsSatisfied(engine,
                 PluginBuildPlatformValidation.GetRequestedTargetPlatforms(options.BuildWin64, options.BuildLinux,
@@ -84,10 +101,11 @@ namespace LocalAutomation.Extensions.Unreal.Operations.OperationTypes
                 pluginBuildOptions.StrictIncludes);
             _builtTargetPlatforms = new List<string>();
             Command command = new(engine.GetRunUATPath(), buildPluginArguments.ToString());
-            if (pluginBuildOptions.NoSharedPch)
+            string ubtArguments = operationParameters.GetOptions<UbtOptions>().CreateArguments().ToString();
+            if (ubtArguments.Length > 0)
             {
                 // BuildPlugin does not forward custom UBT flags, but each UBT process it starts reads this variable.
-                command.EnvironmentVariables["UBT_EXTRA_ARGS"] = "-NoSharedPCH";
+                command.EnvironmentVariables["UBT_EXTRA_ARGS"] = ubtArguments;
             }
 
             return command;

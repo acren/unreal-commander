@@ -78,22 +78,19 @@ namespace LocalAutomation.Extensions.Unreal.Operations.BaseOperations
             Engine engine = GetRequiredTargetEngineInstall(operationParameters);
             Project project = GetRequiredTarget(operationParameters);
             BuildCookRunProjectRequest request = GetBuildCookRunRequest(operationParameters);
+            Arguments arguments = UATArguments.CreateBuildCookRunArguments(project.Model, engine, request, noHotReload: false);
+
             /* UAT forwards ubtargs to cooked game/server targets, not editor targets. Only operations that declare
                UBT options may consume them; inherited parameter values must not affect editor-only builds. */
-            UbtOptions? ubtOptions = null;
-            if (request.HasPhase(BuildCookRunProjectPhases.Build))
+            if (request.HasPhase(BuildCookRunProjectPhases.Build)
+                && operationParameters.TryGetOptions(out UbtOptions? ubtOptions))
             {
-                operationParameters.TryGetOptions(out ubtOptions);
-            }
-
-            Arguments arguments = UATArguments.CreateBuildCookRunArguments(project.Model, engine, request,
-                ubtOptions?.NoHotReload == true);
-
-            // UAT accepts one ubtargs value, so combine regeneration with any other generated UBT switches.
-            if (ubtOptions?.ForceHeaderGeneration == true)
-            {
-                string ubtArguments = arguments.GetArgument("ubtargs")?.Value ?? string.Empty;
-                arguments.SetKeyValue("ubtargs", $"{ubtArguments} -ForceHeaderGeneration".Trim());
+                // UAT accepts one ubtargs value, so all UBT flags go into it together.
+                string ubtArguments = ubtOptions!.CreateArguments().ToString();
+                if (ubtArguments.Length > 0)
+                {
+                    arguments.SetKeyValue("ubtargs", ubtArguments);
+                }
             }
 
             return new Command(engine.GetRunUATPath(), arguments.ToString());

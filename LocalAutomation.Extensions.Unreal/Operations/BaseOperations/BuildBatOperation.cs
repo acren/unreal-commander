@@ -69,15 +69,11 @@ namespace LocalAutomation.Extensions.Unreal.Operations.BaseOperations
             Arguments args = CreateBuildArguments(operationParameters);
             Engine engine = GetRequiredTargetEngineInstall(operationParameters);
             UbtCompilerOptions compilerOptions = operationParameters.GetOptions<UbtCompilerOptions>();
-            UbtOptions ubtOptions = operationParameters.GetOptions<UbtOptions>();
-            string? clangToolchainRoot = UbtArguments.ApplySharedBuildArguments(args, engine,
-                compilerOptions.Compiler, compilerOptions.CppStandard, ubtOptions.NoHotReload);
 
-            // Apply header regeneration to every direct target build, including plugin and deployment builds.
-            if (ubtOptions.ForceHeaderGeneration)
-            {
-                args.SetFlag("ForceHeaderGeneration");
-            }
+            // The UBT options supply every UBT flag, including the hot reload flag that this helper can also set.
+            args.AddRawArgsString(operationParameters.GetOptions<UbtOptions>().CreateArguments().ToString());
+            string? clangToolchainRoot = UbtArguments.ApplySharedBuildArguments(args, engine,
+                compilerOptions.Compiler, compilerOptions.CppStandard, noHotReload: false);
 
             Command command = new(engine.GetBuildPath(), args.ToString());
             if (!string.IsNullOrWhiteSpace(clangToolchainRoot))
