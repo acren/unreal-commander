@@ -270,12 +270,7 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
     public bool CanExecute => _operationSession.CanExecute(_currentOperation, _parameterSession.RawValue);
 
     /// <summary>
-    /// Gets whether the execute warning panel should be shown.
-    /// </summary>
-    public bool ShowExecuteDisabledReason => !CanExecute;
-
-    /// <summary>
-    /// Gets the current execution blocking reason shown in the warning panel.
+    /// Gets why the selected operation cannot run, or an empty string when it can.
     /// </summary>
     public string ExecuteDisabledReason => _operationSession.GetExecuteDisabledReason(_currentOperation, _parameterSession.RawValue) ?? string.Empty;
 
@@ -947,7 +942,6 @@ public sealed class MainWindowViewModel : ViewModelBase, IDisposable
         RaisePropertyChanged(nameof(IsOperationPickerEnabled));
         RaisePropertyChanged(nameof(OperationPickerPlaceholderText));
         RaisePropertyChanged(nameof(PrimaryCommandText));
-        RaisePropertyChanged(nameof(ShowExecuteDisabledReason));
         RaisePropertyChanged(nameof(VisibleCommand));
         RaisePropertyChanged(nameof(VisibleExecutionPlan));
     }

@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:LocalAutomation.Avalonia.Controls"
              xmlns:ext="clr-namespace:LocalAutomation.Extensions.Abstractions;assembly=LocalAutomation.Extensions.Abstractions"
              xmlns:panels="clr-namespace:LocalAutomation.Avalonia.Views.Panels"
              xmlns:vm="clr-namespace:LocalAutomation.Avalonia.ViewModels"
@@ -19,7 +20,7 @@
             <Setter Property="BorderThickness" Value="0,1,0,0" />
         </Style>
     </UserControl.Styles>
-    <Grid RowDefinitions="Auto,*,Auto"
+    <Grid RowDefinitions="Auto,*"
           MinHeight="0"
           Background="{DynamicResource GraphitePanelBrush}">
         <!-- Setup header: the target and the operation to run on it. -->
@@ -62,31 +63,48 @@
                     </ItemsControl>
                 </Grid>
 
-                <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="12">
-                    <TextBlock Text="Operation" Classes="soft" VerticalAlignment="Center" />
-                    <!-- Keep the operation control visually present even before it has choices so the dependency on
-                         target selection is explained in place instead of by an empty dropdown. -->
-                    <ComboBox Grid.Column="1"
-                              Width="260"
-                              Classes="operation-picker"
-                              IsEnabled="{Binding IsOperationPickerEnabled}"
-                              PlaceholderText="{Binding OperationPickerPlaceholderText}"
-                              ItemsSource="{Binding AvailableOperations}"
-                              SelectedItem="{Binding SelectedOperation}">
-                        <ComboBox.ItemTemplate>
-                            <DataTemplate x:DataType="ext:OperationDescriptor">
-                                <TextBlock Text="{Binding DisplayName}" />
-                            </DataTemplate>
-                        </ComboBox.ItemTemplate>
-                    </ComboBox>
-                    <Button Grid.Column="2"
-                            Classes="primary"
+                <controls:MessageRow>
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock Text="Operation" Classes="soft" VerticalAlignment="Center" />
+                        <!-- Keep the operation control visually present even before it has choices so the dependency on
+                             target selection is explained in place instead of by an empty dropdown. -->
+                        <ComboBox Width="260"
+                                  Classes="operation-picker"
+                                  IsEnabled="{Binding IsOperationPickerEnabled}"
+                                  PlaceholderText="{Binding OperationPickerPlaceholderText}"
+                                  ItemsSource="{Binding AvailableOperations}"
+                                  SelectedItem="{Binding SelectedOperation}">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate x:DataType="ext:OperationDescriptor">
+                                    <TextBlock Text="{Binding DisplayName}" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </StackPanel>
+                    <!-- The reason is next to the button that it disables, and the header stays visible while the page scrolls.
+                         The text can be selected to copy it. -->
+                    <Border Classes="error-callout"
+                            IsVisible="{Binding ExecuteDisabledReason, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <DockPanel HorizontalSpacing="8">
+                            <!-- An exclamation mark in a circle. The margin centers it on the first text line. -->
+                            <Path DockPanel.Dock="Left"
+                                  Margin="0,2,0,0"
+                                  VerticalAlignment="Top"
+                                  Data="M 1,7 A 6,6 0 1 1 13,7 A 6,6 0 1 1 1,7 Z M 7,3.8 V 7.6 M 7,10 V 10.1"
+                                  Stroke="{DynamicResource GraphiteDangerBrush}"
+                                  StrokeThickness="1.4"
+                                  StrokeLineCap="Round" />
+                            <SelectableTextBlock Text="{Binding ExecuteDisabledReason}"
+                                                 LineHeight="18"
+                                                 TextWrapping="Wrap" />
+                        </DockPanel>
+                    </Border>
+                    <Button Classes="primary"
                             Padding="20,7"
-                            HorizontalAlignment="Right"
                             Content="{Binding ExecuteButtonText}"
                             IsEnabled="{Binding CanExecute}"
                             Click="Execute_Click" />
-                </Grid>
+                </controls:MessageRow>
             </StackPanel>
         </Border>
 
@@ -120,22 +138,5 @@
                 </Panel>
             </Grid>
         </ScrollViewer>
-
-        <!-- The reason is a full-width footer so long validation details have room and remain easy to copy. -->
-        <Border Grid.Row="2"
-                Background="{DynamicResource GraphiteDangerBackgroundBrush}"
-                BorderBrush="{DynamicResource GraphiteDangerBrush}"
-                BorderThickness="0,1,0,0"
-                Padding="24,10,24,12">
-            <Border.IsVisible>
-                <MultiBinding Converter="{x:Static BoolConverters.And}">
-                    <Binding Path="ExecutionWorkspace.IsSetupSelected" />
-                    <Binding Path="ShowExecuteDisabledReason" />
-                </MultiBinding>
-            </Border.IsVisible>
-            <SelectableTextBlock Text="{Binding ExecuteDisabledReason}"
-                                 Classes="status-danger"
-                                 TextWrapping="Wrap" />
-        </Border>
     </Grid>
 </UserControl>

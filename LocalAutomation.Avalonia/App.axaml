@@ -146,6 +146,14 @@
         <Style Selector="Border.pill.error-accent">
             <Setter Property="BorderBrush" Value="#66EF8680" />
         </Style>
+        <!-- A callout with one text line is as high as the button next to it. -->
+        <Style Selector="Border.error-callout">
+            <Setter Property="Background" Value="{DynamicResource GraphiteDangerBackgroundBrush}" />
+            <Setter Property="BorderBrush" Value="#66EF8680" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="10,6,12,6" />
+        </Style>
         <Style Selector="Border.execution-node-card">
             <Setter Property="Background" Value="#1A2430" />
             <Setter Property="BorderThickness" Value="1.5" />
@@ -233,9 +241,6 @@
             <Setter Property="FontSize" Value="10" />
             <Setter Property="FontWeight" Value="Bold" />
             <Setter Property="Foreground" Value="{DynamicResource GraphiteTextMutedBrush}" />
-        </Style>
-        <Style Selector="TextBlock.status-danger">
-            <Setter Property="Foreground" Value="{DynamicResource GraphiteDangerBrush}" />
         </Style>
 
         <!-- Buttons trade Fluent glow for flat, deliberate graphite controls. -->
